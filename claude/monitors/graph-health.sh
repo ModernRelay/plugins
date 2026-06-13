@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-omnigraph — graph-health monitor (user scope only; project scope drops monitors).
+# omnigraph — graph-health monitor (user scope only; project scope drops monitors).
 # Polls /healthz for each resolvable graph; prints a line ONLY on an up<->down
 # transition (each stdout line becomes a notification). Quiet otherwise.
 # Set OMNI_MONITOR_ONCE=1 to run a single iteration (for tests).
 set -u
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-STATE="${CLAUDE_PLUGIN_DATA:-${TMPDIR:-/tmp}/claude-omnigraph}"
+STATE="${CLAUDE_PLUGIN_DATA:-${TMPDIR:-/tmp}/omnigraph}"
 mkdir -p "$STATE" 2>/dev/null || true
 
 TFILE="$STATE/health-targets.$$"

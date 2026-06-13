@@ -1,4 +1,6 @@
-# claude-omnigraph
+# omnigraph (Claude Code plugin)
+
+> Lives at `plugins/claude/` (the Claude Code harness folder); installs as `omnigraph@modernrelay`.
 
 A Claude Code plugin that makes Claude **use the [Omnigraph](https://github.com/ModernRelay/omnigraph) CLI well** — read the live schema before querying, retrieve from the graph instead of guessing, and capture what you state. It is a *behavioral* layer, not a control layer: it adds **no execution surface** (no MCP bridge, no wrapper binaries, no client-side enforcement). The `omnigraph` CLI stays the only thing that touches a graph; Cedar server-side policy stays the only gate.
 
@@ -31,11 +33,11 @@ The plugin stores **pointers only** — never graph endpoints, token env names, 
 ```bash
 # Via the marketplace (release): cache-copied, self-contained
 /plugin marketplace add ModernRelay/plugins
-/plugin install claude-omnigraph@modernrelay
+/plugin install omnigraph@modernrelay
 
 # Dev (live edits): symlink the WHOLE plugin dir into your skills dir
-ln -s "$PWD/claude-omnigraph" ~/.claude/skills/claude-omnigraph
-# loads as claude-omnigraph@skills-dir on next session
+ln -s "$PWD" ~/.claude/skills/omnigraph     # run from plugins/claude/
+# loads as omnigraph@skills-dir on next session
 ```
 
 Never symlink only the `skills/` subfolder out to the cookbooks repo — installed plugins can't reference files outside their root. The skill is a **real copy**; refresh it with `scripts/sync-skill.sh`.

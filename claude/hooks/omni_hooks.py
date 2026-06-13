@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""claude-omnigraph nudge hooks — shared detection + two entrypoints.
+"""omnigraph nudge hooks — shared detection + two entrypoints.
 
 Dispatched by the bash wrappers:
     OMNI_EVENT='<event json>' python3 omni_hooks.py session-start

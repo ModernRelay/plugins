@@ -1,5 +1,5 @@
 {
-  "name": "claude-omnigraph",
+  "name": "omnigraph",
   "description": "Makes Claude use the omnigraph CLI well: reads the live schema before querying, retrieves from the graph instead of guessing, and captures what the user states. Knowledge + conscience (skill + nudge hooks + ambient monitors); no execution surface of its own.",
   "author": {
     "name": "ModernRelay",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-omnigraph — capture-hygiene monitor (user scope only).
+# omnigraph — capture-hygiene monitor (user scope only).
 # Watches the unmerged capture-branch (cc-*) backlog per graph; notifies when it
 # crosses a threshold. Open branches block `schema apply`, so a growing backlog
 # is worth surfacing. PROBE-FIRST: the exact `branch list --json` shape is not yet
@@ -8,7 +8,7 @@
 # Set OMNI_MONITOR_ONCE=1 to run a single iteration (for tests).
 set -u
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-STATE="${CLAUDE_PLUGIN_DATA:-${TMPDIR:-/tmp}/claude-omnigraph}"
+STATE="${CLAUDE_PLUGIN_DATA:-${TMPDIR:-/tmp}/omnigraph}"
 mkdir -p "$STATE" 2>/dev/null || true
 OG="$(command -v omnigraph 2>/dev/null || true)"
 [ -n "$OG" ] || exit 0

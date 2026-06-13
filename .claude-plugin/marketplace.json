@@ -10,8 +10,8 @@
   },
   "plugins": [
     {
-      "name": "claude-omnigraph",
-      "source": "./claude-omnigraph",
+      "name": "omnigraph",
+      "source": "./claude",
       "description": "Makes Claude use the omnigraph CLI well: schema-first reads, capture/retrieve nudges, and ambient graph health. Knowledge + conscience, no execution surface.",
       "category": "knowledge",
       "keywords": ["omnigraph", "graph", "schema", "memory", "retrieval"]
