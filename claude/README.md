@@ -9,8 +9,8 @@ A Claude Code plugin that makes Claude **use the [Omnigraph](https://github.com/
 | Component | What it does |
 |---|---|
 | **Skill** `omnigraph-best-practices` | Vendored copy of the cookbooks skill (Seven Rules, schema authoring, gotchas, 0.7.0 config model). Fires on-demand when you do Omnigraph work. |
-| **Hook** `SessionStart` | Detects the active graph(s) and injects a schema-first reminder (+ a `/healthz` status when reachable). Silent outside graph contexts. |
-| **Hook** `UserPromptSubmit` | On every prompt, a ~1-line nudge: retrieve from the graph before answering; capture stated facts via `omnigraph mutate` onto a per-session `cc-<session8>` branch (never `main`); read the schema first if you haven't. |
+| **Hook** `SessionStart` | Lists the graphs found in your config (operator `~/.omnigraph/config.yaml` servers + any project `cluster.yaml`) and injects a schema-first reminder. Silent when no omnigraph config is present. |
+| **Hook** `UserPromptSubmit` | On every prompt, a ~1-line nudge: capture user-stated facts into the relevant configured graph (`omnigraph mutate` onto a per-session `cc-<session8>` branch, never `main`); retrieve before answering; read the schema first. |
 | **Monitor** `graph-health` | Polls `/healthz`; notifies only on an up↔down transition. |
 | **Monitor** `capture-hygiene` | Watches the unmerged `cc-*` capture-branch backlog (open branches block `schema apply`). |
 
@@ -20,11 +20,10 @@ The hooks are **stateless** and **fail-open** (any error → no output, never br
 
 | Key | Type | Purpose |
 |---|---|---|
-| `graphs` | string (multiple) | Graphs to treat as active in **any** directory, as operator pointers `server[#graph]` resolved via `~/.omnigraph/config.yaml` (authenticate with `omnigraph login <server>`) — e.g. `personal` or `prod#analytics`. Empty → nudge only inside project dirs containing a `cluster.yaml`. |
-| `capture` | boolean (default `true`) | Master switch for the capture half of the nudge. |
+| `capture` | boolean (default `true`) | Master switch for the capture half of the nudge. Turn off for read-only sessions. |
 | `capture_domains` | string | Comma-separated kinds of info worth capturing; interpolated into the nudge. |
 
-The plugin stores **pointers only** — never graph endpoints, token env names, or tokens. Identity (`operator.actor`) and credentials (`omnigraph login <server>` → `~/.omnigraph/credentials`, or `OMNIGRAPH_TOKEN_<NAME>`) are owned by Omnigraph's operator config.
+The plugin has **no graph list of its own** — *which* graphs exist is read live from your **operator config** (`~/.omnigraph/config.yaml` `servers:`) plus any project `cluster.yaml`. It stores **no** endpoints or tokens; the CLI resolves URLs (operator config) and credentials (`omnigraph login <server>` → `~/.omnigraph/credentials`, or `OMNIGRAPH_TOKEN_<NAME>`) at call time. So adding/removing a graph is a one-place edit in `config.yaml` — the plugin picks it up with no reconfiguration.
 
 ## Install
 
@@ -42,13 +41,13 @@ ln -s "$PWD" ~/.claude/skills/omnigraph     # run from plugins/claude/
 
 Never symlink only the `skills/` subfolder out to the cookbooks repo — installed plugins can't reference files outside their root. The skill is a **real copy**; refresh it with `scripts/sync-skill.sh`.
 
-## Detection model (operator-first; legacy `omnigraph.yaml` not supported)
+## Detection model (config-driven; no plugin graph list)
 
-Two surfaces only:
-- project-local **`cluster.yaml`** → the project's cluster graph(s);
-- **operator `server[#graph]` pointers** in `graphs` → resolved via `~/.omnigraph/config.yaml` (`servers:` map + `omnigraph login`).
+The plugin nudges whenever omnigraph is configured, reading the graph set live from two surfaces — it keeps no list of its own:
+- **operator config** `~/.omnigraph/config.yaml` → every `servers:` entry (addressed `--server <name>`; auth via `omnigraph login`);
+- project-local **`cluster.yaml`** → the project's cluster graph(s).
 
-The deprecated combined **`omnigraph.yaml`** is intentionally **not** detected. If your graph still lives in a legacy `omnigraph.yaml` (or `~/omnigraph.yaml`), migrate it first: `omnigraph config migrate --write` splits it into a `cluster.yaml` + `~/.omnigraph/config.yaml`, after which a `cluster.yaml` project or a `server#graph` pointer is detected normally.
+If neither is present, the hooks stay silent. The nudge points Claude at the configured graphs and lets it pick the relevant one — it does not name a fixed graph. The deprecated combined **`omnigraph.yaml`** is intentionally **not** detected; migrate it with `omnigraph config migrate --write` (splits into `cluster.yaml` + `~/.omnigraph/config.yaml`).
 
 ## Maintaining the vendored skill
 

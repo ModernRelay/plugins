@@ -5,17 +5,17 @@ Dispatched by the bash wrappers:
     OMNI_EVENT='<event json>' python3 omni_hooks.py session-start
     OMNI_EVENT='<event json>' python3 omni_hooks.py prompt-nudge
 
-Design rules (see the plugin README / RFC):
+Design rules:
 - Fail-open: any error => no output, exit 0. Never break a session.
-- Silent when no graph context is detected (no project cluster.yaml/omnigraph.yaml
-  and no user_config `graphs`). A nudge in an unrelated repo is the fastest path
-  to uninstall.
+- The operator config is the source of truth for which graphs exist. The plugin
+  keeps NO graph list of its own — it nudges Claude to consult the graphs already
+  configured in ~/.omnigraph/config.yaml (`servers:`/`aliases:`) plus any project
+  cluster.yaml. Silent when neither exists (not an omnigraph context).
 - No PyYAML dependency: we extract only the few keys we need from a constrained
   2-space-indented YAML subset.
-- Only session-start does network I/O (a bounded /healthz probe); prompt-nudge
-  does zero network and fires on every prompt.
-- The plugin stores POINTERS only; identity/credentials/URLs live in omnigraph's
-  own config (operator ~/.omnigraph/config.yaml or legacy omnigraph.yaml).
+- No network in the hooks (the graph-health monitor covers reachability).
+- The plugin stores no endpoints/credentials; the CLI resolves those from the
+  operator config + ~/.omnigraph/credentials at call time.
 """
 
 import json
@@ -52,29 +52,9 @@ def _read(path):
 
 # --- minimal YAML extraction (no PyYAML) -----------------------------------
 
-def _graph_names(text):
-    """Keys at indent 2 under a top-level `graphs:` block."""
-    names, in_g = [], False
-    for line in (text or "").splitlines():
-        if re.match(r"^graphs:\s*(#.*)?$", line):
-            in_g = True
-            continue
-        if in_g:
-            if line.strip() == "" or line.lstrip().startswith("#"):
-                continue
-            if not line.startswith(" "):
-                break
-            m = re.match(r"^  ([A-Za-z0-9_.-]+):", line)
-            if m:
-                names.append(m.group(1))
-    return names
-
-
-def _block_field(text, block, name, field):
-    """`<block>: -> <name>: -> <field>: value` from a 2-space-indented YAML subset.
-
-    Used to read `servers.<name>.url` from the operator config (~/.omnigraph/config.yaml)."""
-    in_b, in_n = False, False
+def _block_keys(text, block):
+    """Keys at indent 2 under a top-level `<block>:` map (e.g. servers, graphs)."""
+    keys, in_b = [], False
     for line in (text or "").splitlines():
         if re.match(r"^" + re.escape(block) + r":\s*(#.*)?$", line):
             in_b = True
@@ -86,39 +66,37 @@ def _block_field(text, block, name, field):
                 break
             m = re.match(r"^  ([A-Za-z0-9_.-]+):", line)
             if m:
-                in_n = (m.group(1) == name)
-                continue
-            if in_n:
-                f = re.match(r"^\s+" + re.escape(field) + r":\s*(.+?)\s*$", line)
-                if f:
-                    return f.group(1).strip().strip("\"'")
+                keys.append(m.group(1))
+    return keys
+
+
+def _block_field(text, block, name, field):
+    """servers.<name>.<field> — handles both block style and inline flow style
+    (`name: { field: value }`), since operator configs use either."""
+    in_b, in_n = False, False
+    for line in (text or "").splitlines():
+        if re.match(r"^" + re.escape(block) + r":\s*(#.*)?$", line):
+            in_b = True
+            continue
+        if not in_b:
+            continue
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            break
+        m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*(.*)$", line)
+        if m:
+            in_n = (m.group(1) == name)
+            if in_n:  # inline flow style: name: { field: value, ... }
+                fm = re.search(r"(?:^|[,{\s])" + re.escape(field) + r"\s*:\s*([^,}\s]+)", m.group(2))
+                if fm:
+                    return fm.group(1).strip().strip("\"'")
+            continue
+        if in_n:  # block style: field on a following child line
+            f = re.match(r"^\s+" + re.escape(field) + r":\s*(.+?)\s*$", line)
+            if f:
+                return f.group(1).strip().strip("\"'")
     return None
-
-
-def _graphs_env():
-    """Parse the `graphs` user_config (multiple:true). The runtime may export it
-    space/comma-separated OR as a JSON array string — handle both."""
-    raw = (os.environ.get("CLAUDE_PLUGIN_OPTION_GRAPHS", "") or "").strip()
-    if not raw:
-        return []
-    if raw[0] == "[":
-        try:
-            v = json.loads(raw)
-            if isinstance(v, list):
-                return [str(x).strip() for x in v if str(x).strip()]
-        except Exception:
-            pass
-    return [p for p in re.split(r"[\s,]+", raw) if p]
-
-
-def _operator_config_path():
-    """Locate the operator config: $OMNIGRAPH_CONFIG, else $OMNIGRAPH_HOME/config.yaml,
-    else ~/.omnigraph/config.yaml."""
-    c = os.environ.get("OMNIGRAPH_CONFIG")
-    if c:
-        return os.path.expanduser(c)
-    home = os.environ.get("OMNIGRAPH_HOME") or os.path.join(os.path.expanduser("~"), ".omnigraph")
-    return os.path.join(home, "config.yaml")
 
 
 def _nested(text, parent, child):
@@ -139,15 +117,23 @@ def _nested(text, parent, child):
     return None
 
 
+def _operator_config_path():
+    """Locate the operator config: $OMNIGRAPH_CONFIG, else $OMNIGRAPH_HOME/config.yaml,
+    else ~/.omnigraph/config.yaml."""
+    c = os.environ.get("OMNIGRAPH_CONFIG")
+    if c:
+        return os.path.expanduser(c)
+    home = os.environ.get("OMNIGRAPH_HOME") or os.path.join(os.path.expanduser("~"), ".omnigraph")
+    return os.path.join(home, "config.yaml")
+
+
 # --- detection --------------------------------------------------------------
 
 def _detect(need_urls=False):
-    """Return a list of graph dicts: name, mode, scope, schema_cmd, invoke, url.
-
-    Two surfaces only (legacy omnigraph.yaml is intentionally NOT supported):
-      - project-local cluster.yaml         -> mode 'cluster'
-      - operator `server#graph` pointers   -> mode 'operator' (resolved via
-        ~/.omnigraph/config.yaml; health URL read from its `servers:` map)
+    """Graph contexts, sourced from config (no plugin-side list):
+      - project-local cluster.yaml         -> mode 'cluster'  (scope project)
+      - every server in the operator config -> mode 'operator' (scope global)
+    Returns dicts: name, mode, scope, schema_cmd, invoke, url.
     """
     graphs = []
     pd = _project_dir()
@@ -155,40 +141,27 @@ def _detect(need_urls=False):
     # 1. Project-local cluster deployment.
     cl = _read(os.path.join(pd, "cluster.yaml"))
     if cl is not None:
-        for g in (_graph_names(cl) or [_nested(cl, "metadata", "name") or "graph"]):
+        for g in (_block_keys(cl, "graphs") or [_nested(cl, "metadata", "name") or "graph"]):
             graphs.append({
                 "name": g, "mode": "cluster", "scope": "project",
-                # cluster schema-read needs the derived root or a running --cluster
-                # server (verified: `schema show --config .` errors). Emit guidance.
+                # cluster schema-read needs the derived root or a running --cluster server.
                 "schema_cmd": ("omnigraph schema show graphs/%s.omni  "
                                "# or against the running `omnigraph-server --cluster .`" % g),
                 "invoke": "--uri graphs/%s.omni" % g,
                 "url": None,
             })
 
-    # 2. Operator graphs from user_config `graphs` = `server[#graph]` pointers.
-    op = _read(_operator_config_path()) if need_urls else None
-    for ptr in _graphs_env():
-        srv, _, gid = ptr.partition("#")
-        extra = (" --graph %s" % gid) if gid else ""
-        url = _block_field(op, "servers", srv, "url") if op else None
+    # 2. Operator graphs — every server declared in ~/.omnigraph/config.yaml.
+    op = _read(_operator_config_path())
+    for name in _block_keys(op, "servers"):
+        url = _block_field(op, "servers", name, "url") if need_urls else None
         graphs.append({
-            "name": gid or srv, "mode": "operator", "scope": "global",
-            "schema_cmd": "omnigraph --server %s%s schema show" % (srv, extra),
-            "invoke": "--server %s%s" % (srv, extra),
+            "name": name, "mode": "operator", "scope": "global",
+            "schema_cmd": "omnigraph --server %s schema show" % name,
+            "invoke": "--server %s" % name,
             "url": url if (url or "").startswith("http") else None,
         })
     return graphs
-
-
-def _healthz(url):
-    import urllib.request
-    try:
-        with urllib.request.urlopen(url.rstrip("/") + "/healthz", timeout=1.5) as r:
-            code = getattr(r, "status", None) or r.getcode()
-            return "up" if 200 <= code < 300 else "down"
-    except Exception:
-        return "unknown"
 
 
 def _emit(event_name, text):
@@ -201,35 +174,30 @@ def _emit(event_name, text):
 # --- entrypoints ------------------------------------------------------------
 
 def session_start():
-    graphs = _detect(need_urls=True)
+    graphs = _detect()
     if not graphs:
-        return  # silent — not a graph context
+        return  # silent — no omnigraph config / project graph here
 
-    probed = 0
-    for g in graphs:
-        if g["url"] and probed < 2:
-            g["health"] = _healthz(g["url"])
-            probed += 1
-
-    names = ", ".join(g["name"] for g in graphs)
-    lines = ["Omnigraph graphs active this session: %s." % names]
-    for g in graphs:
-        h = (", health: %s" % g["health"]) if g.get("health") else ""
-        lines.append("- %s (%s%s) — schema: %s" % (g["name"], g["mode"], h, g["schema_cmd"]))
-    lines.append("Read the LIVE schema before your first query (it drifts — "
-                 "memory-based queries reference dead fields). Redirect to a file to "
-                 "dodge stdout truncation: `<schema cmd> > /tmp/omni-<graph>.pg`, then read it.")
-    lines.append("Writes go to a branch, never main; review before merge.")
-    if any(g.get("health") == "down" for g in graphs):
-        lines.append("A graph server looks DOWN — cluster: "
-                     "`omnigraph-server --cluster . --unauthenticated`; classic: "
-                     "`omnigraph-server --config omnigraph.yaml --unauthenticated`; "
-                     "remote: check network/VPN/token.")
+    servers = [g["name"] for g in graphs if g["scope"] == "global"]
+    cluster = [g["name"] for g in graphs if g["scope"] == "project"]
+    where = []
+    if servers:
+        where.append("servers in ~/.omnigraph/config.yaml: " + ", ".join(servers))
+    if cluster:
+        where.append("project cluster.yaml: " + ", ".join(cluster))
+    lines = [
+        "Omnigraph is configured — graphs available via the `omnigraph` CLI (%s)." % "; ".join(where),
+        "Consult the relevant configured graph before answering from it, and capture what "
+        "the user states into it (use operator aliases / `--server <name>`; check the config).",
+        "Read the LIVE schema before your first query of a graph (it drifts — memory-based "
+        "queries reference dead fields): `omnigraph --server <name> schema show > /tmp/omni-<name>.pg`, "
+        "then read the file (avoids stdout truncation). Writes go to a branch, never main.",
+    ]
     _emit("SessionStart", "\n".join(lines))
 
 
 def prompt_nudge():
-    graphs = _detect(need_urls=False)
+    graphs = _detect()
     if not graphs:
         return  # silent
 
@@ -237,29 +205,22 @@ def prompt_nudge():
     sid = re.sub(r"\s+", "", str(ev.get("session_id") or ""))[:8] or "session"
     branch = "cc-%s" % sid
 
-    proj = [g for g in graphs if g["scope"] == "project"]
-    glob = [g for g in graphs if g["scope"] == "global"]
-    target = (proj[0] if proj else (glob[0] if glob else graphs[0]))["name"]
-    others = [g["name"] for g in graphs if g["name"] != target]
-    tag = target + ((" +%s" % ", ".join(others)) if others else "")
-
     capture_on = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE", "true").lower() != "false"
     domains = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE_DOMAINS", "") or DEFAULT_DOMAINS
 
-    retrieve = ("Answering from the %s graph? Query it first "
-                "(`omnigraph query --alias <name>`); empty = say so, don't invent." % target)
-    capture = ((" New %s stated here? Capture via `omnigraph mutate` (or a graph "
-                "mutate alias) onto branch `%s` with provenance — never main." % (domains, branch))
+    capture = ((" If this message states %s, capture it into the relevant configured graph — "
+                "`omnigraph mutate` (or a mutate alias) onto branch `%s`, never main." % (domains, branch))
                if capture_on else "")
-    schema = " Read the live schema first if you haven't this session."
-    _emit("UserPromptSubmit", "[omnigraph:%s] %s%s%s" % (tag, retrieve, capture, schema))
+    retrieve = (" Before answering from a graph, retrieve first "
+                "(`omnigraph query --alias <name>`); empty = say so, don't invent.")
+    schema = " Read the graph's schema first if you haven't this session."
+    _emit("UserPromptSubmit",
+          "[omnigraph] Graphs are configured (~/.omnigraph/config.yaml).%s%s%s" % (capture, retrieve, schema))
 
 
 def monitor_targets():
     """TSV for monitors: name<TAB>scope<TAB>mode<TAB>url-or-'-'<TAB>invoke-args.
-
-    Used by graph-health.sh (url) and capture-hygiene.sh (invoke).
-    """
+    Used by graph-health.sh (url) and capture-hygiene.sh (invoke)."""
     for g in _detect(need_urls=True):
         print("\t".join([
             g["name"], g["scope"], g["mode"],
@@ -270,13 +231,12 @@ def monitor_targets():
 def parse_branches():
     """Read `branch list --json` output on stdin; print the count of capture
     branches (name starts with 'cc-'). Print -1 if the shape is unrecognized so
-    the monitor can stay quiet (S-B: the JSON shape is not yet verified)."""
+    the monitor can stay quiet (the JSON shape is not yet verified)."""
     try:
         data = json.loads(sys.stdin.read() or "null")
     except Exception:
         print(-1)
         return
-    # Accept several plausible shapes defensively.
     items = None
     if isinstance(data, list):
         items = data

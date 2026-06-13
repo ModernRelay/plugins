@@ -13,13 +13,6 @@
     "monitors": "./monitors/monitors.json"
   },
   "userConfig": {
-    "graphs": {
-      "type": "string",
-      "multiple": true,
-      "required": false,
-      "title": "Graphs to nudge globally",
-      "description": "Graphs that count as active in ANY directory, as operator pointers `server[#graph]` resolved via ~/.omnigraph/config.yaml (authenticate with `omnigraph login <server>`). E.g. `personal` or `prod#analytics`. Leave empty to nudge only inside project directories containing a cluster.yaml."
-    },
     "capture": {
       "type": "boolean",
       "default": true,
