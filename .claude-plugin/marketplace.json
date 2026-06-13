@@ -1,0 +1,20 @@
+{
+  "name": "modernrelay",
+  "owner": {
+    "name": "ModernRelay",
+    "url": "https://github.com/ModernRelay"
+  },
+  "metadata": {
+    "description": "ModernRelay agent-harness plugins (Claude Code, and friends).",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "claude-omnigraph",
+      "source": "./claude-omnigraph",
+      "description": "Makes Claude use the omnigraph CLI well: schema-first reads, capture/retrieve nudges, and ambient graph health. Knowledge + conscience, no execution surface.",
+      "category": "knowledge",
+      "keywords": ["omnigraph", "graph", "schema", "memory", "retrieval"]
+    }
+  ]
+}

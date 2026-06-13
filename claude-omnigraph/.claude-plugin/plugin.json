@@ -1,0 +1,36 @@
+{
+  "name": "claude-omnigraph",
+  "description": "Makes Claude use the omnigraph CLI well: reads the live schema before querying, retrieves from the graph instead of guessing, and captures what the user states. Knowledge + conscience (skill + nudge hooks + ambient monitors); no execution surface of its own.",
+  "author": {
+    "name": "ModernRelay",
+    "url": "https://github.com/ModernRelay"
+  },
+  "homepage": "https://github.com/ModernRelay/omnigraph-cookbooks",
+  "repository": "https://github.com/ModernRelay/plugins",
+  "license": "MIT",
+  "keywords": ["omnigraph", "graph", "schema", "memory", "retrieval", "capture"],
+  "experimental": {
+    "monitors": "./monitors/monitors.json"
+  },
+  "userConfig": {
+    "graphs": {
+      "type": "string",
+      "multiple": true,
+      "required": false,
+      "title": "Graphs to nudge globally",
+      "description": "Graphs that count as active in ANY directory. Use operator pointers `server#graph` (resolved via ~/.omnigraph/config.yaml), or the legacy fallback `path/to/omnigraph.yaml#target` during the deprecation window (e.g. ~/omnigraph.yaml#personal). Leave empty to nudge only inside project directories that contain a cluster.yaml or omnigraph.yaml."
+    },
+    "capture": {
+      "type": "boolean",
+      "default": true,
+      "title": "Capture nudge",
+      "description": "Remind Claude to write user-stated facts into the graph (model-mediated via `omnigraph mutate` onto a per-session review branch, never main). Turn off for read-only sessions."
+    },
+    "capture_domains": {
+      "type": "string",
+      "default": "people, events, commitments, tasks, places, projects, notes, media, relationships",
+      "title": "Capturable domains",
+      "description": "Comma-separated kinds of information worth capturing. Interpolated verbatim into the per-prompt capture nudge."
+    }
+  }
+}
