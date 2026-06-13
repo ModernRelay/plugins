@@ -18,7 +18,7 @@
       "multiple": true,
       "required": false,
       "title": "Graphs to nudge globally",
-      "description": "Graphs that count as active in ANY directory. Use operator pointers `server#graph` (resolved via ~/.omnigraph/config.yaml), or the legacy fallback `path/to/omnigraph.yaml#target` during the deprecation window (e.g. ~/omnigraph.yaml#personal). Leave empty to nudge only inside project directories that contain a cluster.yaml or omnigraph.yaml."
+      "description": "Graphs that count as active in ANY directory, as operator pointers `server[#graph]` resolved via ~/.omnigraph/config.yaml (authenticate with `omnigraph login <server>`). E.g. `personal` or `prod#analytics`. Leave empty to nudge only inside project directories containing a cluster.yaml."
     },
     "capture": {
       "type": "boolean",

@@ -70,14 +70,16 @@ def _graph_names(text):
     return names
 
 
-def _graph_uri(text, name):
-    """graphs: -> <name>: -> uri: value."""
-    in_g, in_n = False, False
+def _block_field(text, block, name, field):
+    """`<block>: -> <name>: -> <field>: value` from a 2-space-indented YAML subset.
+
+    Used to read `servers.<name>.url` from the operator config (~/.omnigraph/config.yaml)."""
+    in_b, in_n = False, False
     for line in (text or "").splitlines():
-        if re.match(r"^graphs:\s*(#.*)?$", line):
-            in_g = True
+        if re.match(r"^" + re.escape(block) + r":\s*(#.*)?$", line):
+            in_b = True
             continue
-        if in_g:
+        if in_b:
             if line.strip() == "" or line.lstrip().startswith("#"):
                 continue
             if not line.startswith(" "):
@@ -87,10 +89,20 @@ def _graph_uri(text, name):
                 in_n = (m.group(1) == name)
                 continue
             if in_n:
-                u = re.match(r"^\s+uri:\s*(.+?)\s*$", line)
-                if u:
-                    return u.group(1).strip().strip("\"'")
+                f = re.match(r"^\s+" + re.escape(field) + r":\s*(.+?)\s*$", line)
+                if f:
+                    return f.group(1).strip().strip("\"'")
     return None
+
+
+def _operator_config_path():
+    """Locate the operator config: $OMNIGRAPH_CONFIG, else $OMNIGRAPH_HOME/config.yaml,
+    else ~/.omnigraph/config.yaml."""
+    c = os.environ.get("OMNIGRAPH_CONFIG")
+    if c:
+        return os.path.expanduser(c)
+    home = os.environ.get("OMNIGRAPH_HOME") or os.path.join(os.path.expanduser("~"), ".omnigraph")
+    return os.path.join(home, "config.yaml")
 
 
 def _nested(text, parent, child):
@@ -114,13 +126,18 @@ def _nested(text, parent, child):
 # --- detection --------------------------------------------------------------
 
 def _detect(need_urls=False):
-    """Return a list of graph dicts: name, mode, scope, schema_cmd, url, legacy."""
+    """Return a list of graph dicts: name, mode, scope, schema_cmd, invoke, url.
+
+    Two surfaces only (legacy omnigraph.yaml is intentionally NOT supported):
+      - project-local cluster.yaml         -> mode 'cluster'
+      - operator `server#graph` pointers   -> mode 'operator' (resolved via
+        ~/.omnigraph/config.yaml; health URL read from its `servers:` map)
+    """
     graphs = []
     pd = _project_dir()
 
-    # 1. Project-local: cluster.yaml wins over legacy omnigraph.yaml.
+    # 1. Project-local cluster deployment.
     cl = _read(os.path.join(pd, "cluster.yaml"))
-    oy = _read(os.path.join(pd, "omnigraph.yaml"))
     if cl is not None:
         for g in (_graph_names(cl) or [_nested(cl, "metadata", "name") or "graph"]):
             graphs.append({
@@ -130,52 +147,24 @@ def _detect(need_urls=False):
                 "schema_cmd": ("omnigraph schema show graphs/%s.omni  "
                                "# or against the running `omnigraph-server --cluster .`" % g),
                 "invoke": "--uri graphs/%s.omni" % g,
-                "url": None, "legacy": False,
-            })
-    elif oy is not None:
-        names = _graph_names(oy)
-        tgt = _nested(oy, "cli", "graph")
-        chosen = [tgt] if tgt in names else names
-        for g in chosen:
-            uri = _graph_uri(oy, g) if need_urls else None
-            cfgp = os.path.join(pd, "omnigraph.yaml")
-            graphs.append({
-                "name": g, "mode": "legacy-project", "scope": "project",
-                "schema_cmd": 'omnigraph schema show --config "%s" --target %s' % (cfgp, g),
-                "invoke": '--config "%s" --target %s' % (cfgp, g),
-                "url": uri if (uri or "").startswith("http") else None,
-                "legacy": True,
+                "url": None,
             })
 
-    # 2. Global graphs from user_config `graphs` (space/comma/newline separated).
+    # 2. Operator graphs from user_config `graphs` = `server[#graph]` pointers.
+    op = _read(_operator_config_path()) if need_urls else None
     raw = os.environ.get("CLAUDE_PLUGIN_OPTION_GRAPHS", "") or ""
     for ptr in re.split(r"[\s,]+", raw.strip()):
         if not ptr:
             continue
-        head = ptr.split("#", 1)[0]
-        is_legacy = ("/" in ptr) or head.endswith((".yaml", ".yml"))
-        if is_legacy:
-            cfg, _, tgt = ptr.partition("#")
-            cfgx = os.path.expanduser(cfg)
-            uri = _graph_uri(_read(cfgx), tgt) if (need_urls and tgt) else None
-            graphs.append({
-                "name": tgt or head, "mode": "legacy-global", "scope": "global",
-                "schema_cmd": ('omnigraph schema show --config "%s" --target %s'
-                               % (cfgx, tgt)),
-                "invoke": '--config "%s" --target %s' % (cfgx, tgt),
-                "url": uri if (uri or "").startswith("http") else None,
-                "legacy": True,
-            })
-        else:
-            srv, _, gid = ptr.partition("#")
-            extra = (" --graph %s" % gid) if gid else ""
-            graphs.append({
-                "name": gid or srv, "mode": "operator", "scope": "global",
-                "schema_cmd": "omnigraph --server %s%s schema show" % (srv, extra),
-                "invoke": "--server %s%s" % (srv, extra),
-                "url": None,  # no offline operator URL read (S-C); monitor covers health
-                "legacy": False,
-            })
+        srv, _, gid = ptr.partition("#")
+        extra = (" --graph %s" % gid) if gid else ""
+        url = _block_field(op, "servers", srv, "url") if op else None
+        graphs.append({
+            "name": gid or srv, "mode": "operator", "scope": "global",
+            "schema_cmd": "omnigraph --server %s%s schema show" % (srv, extra),
+            "invoke": "--server %s%s" % (srv, extra),
+            "url": url if (url or "").startswith("http") else None,
+        })
     return graphs
 
 
@@ -218,11 +207,6 @@ def session_start():
                  "memory-based queries reference dead fields). Redirect to a file to "
                  "dodge stdout truncation: `<schema cmd> > /tmp/omni-<graph>.pg`, then read it.")
     lines.append("Writes go to a branch, never main; review before merge.")
-    if any(g.get("legacy") for g in graphs):
-        lines.append("A legacy omnigraph.yaml is in use (deprecated): "
-                     "`omnigraph config migrate` splits it into cluster.yaml + "
-                     "~/.omnigraph/config.yaml; OMNIGRAPH_SUPPRESS_YAML_DEPRECATION=1 "
-                     "quiets the per-command warning.")
     if any(g.get("health") == "down" for g in graphs):
         lines.append("A graph server looks DOWN — cluster: "
                      "`omnigraph-server --cluster . --unauthenticated`; classic: "

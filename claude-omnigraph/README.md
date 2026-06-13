@@ -18,7 +18,7 @@ The hooks are **stateless** and **fail-open** (any error → no output, never br
 
 | Key | Type | Purpose |
 |---|---|---|
-| `graphs` | string (multiple) | Graphs to treat as active in **any** directory. Use operator pointers `server#graph` (resolved via `~/.omnigraph/config.yaml`), or the legacy fallback `path/to/omnigraph.yaml#target` — e.g. `~/omnigraph.yaml#personal`. Empty → nudge only inside project dirs containing a `cluster.yaml`/`omnigraph.yaml`. |
+| `graphs` | string (multiple) | Graphs to treat as active in **any** directory, as operator pointers `server[#graph]` resolved via `~/.omnigraph/config.yaml` (authenticate with `omnigraph login <server>`) — e.g. `personal` or `prod#analytics`. Empty → nudge only inside project dirs containing a `cluster.yaml`. |
 | `capture` | boolean (default `true`) | Master switch for the capture half of the nudge. |
 | `capture_domains` | string | Comma-separated kinds of info worth capturing; interpolated into the nudge. |
 
@@ -40,9 +40,13 @@ ln -s "$PWD/claude-omnigraph" ~/.claude/skills/claude-omnigraph
 
 Never symlink only the `skills/` subfolder out to the cookbooks repo — installed plugins can't reference files outside their root. The skill is a **real copy**; refresh it with `scripts/sync-skill.sh`.
 
-## Detection model (0.7.0 two-surface config)
+## Detection model (operator-first; legacy `omnigraph.yaml` not supported)
 
-Precedence: project-local **`cluster.yaml`** (deployment truth) > `graphs` operator/global pointers > legacy project-local **`omnigraph.yaml`**. A legacy `omnigraph.yaml` still works during its deprecation window; the SessionStart context includes an `omnigraph config migrate` hint when one is detected.
+Two surfaces only:
+- project-local **`cluster.yaml`** → the project's cluster graph(s);
+- **operator `server[#graph]` pointers** in `graphs` → resolved via `~/.omnigraph/config.yaml` (`servers:` map + `omnigraph login`).
+
+The deprecated combined **`omnigraph.yaml`** is intentionally **not** detected. If your graph still lives in a legacy `omnigraph.yaml` (or `~/omnigraph.yaml`), migrate it first: `omnigraph config migrate --write` splits it into a `cluster.yaml` + `~/.omnigraph/config.yaml`, after which a `cluster.yaml` project or a `server#graph` pointer is detected normally.
 
 ## Maintaining the vendored skill
 
@@ -60,6 +64,6 @@ Re-copies `skills/omnigraph-best-practices/` from the cookbooks repo and trims t
 
 ## Compatibility
 
-- **`omnigraph` CLI**: ≥ 0.7.0 for the operator/`--server` path; the legacy `omnigraph.yaml#target` path works on ≥ 0.6.x.
+- **`omnigraph` CLI**: ≥ 0.7.0 (operator config `~/.omnigraph/config.yaml`, `omnigraph login`, `--server`). The deprecated `omnigraph.yaml` is not supported — `omnigraph config migrate --write` moves you onto the operator config.
 - **Claude Code**: skill + hooks work broadly; **monitors require ≥ 2.1.105** (and user-scope install). The manifest declares them via `experimental.monitors`, so `claude plugin validate` on an older standalone CLI (e.g. 2.1.98) reports `Unrecognized key: "experimental"` — expected, and harmless on current Claude Code, which recognizes the field and otherwise treats unknown keys as warnings.
 - **Dependencies**: `python3` and `curl` (both standard on macOS/Linux). No `jq`, no PyYAML, no GNU `timeout` required.

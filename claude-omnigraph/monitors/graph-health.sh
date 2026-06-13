@@ -27,7 +27,6 @@ while true; do
     if [ "$cur" = down ]; then
       case "$mode" in
         cluster) hint="omnigraph-server --cluster . --unauthenticated" ;;
-        legacy*) hint="omnigraph-server --config omnigraph.yaml --unauthenticated" ;;
         *)       hint="check network/VPN/token" ;;
       esac
       echo "omnigraph: graph '$name' is DOWN ($url) — $hint"
