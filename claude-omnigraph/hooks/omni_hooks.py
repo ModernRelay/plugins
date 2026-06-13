@@ -95,6 +95,22 @@ def _block_field(text, block, name, field):
     return None
 
 
+def _graphs_env():
+    """Parse the `graphs` user_config (multiple:true). The runtime may export it
+    space/comma-separated OR as a JSON array string — handle both."""
+    raw = (os.environ.get("CLAUDE_PLUGIN_OPTION_GRAPHS", "") or "").strip()
+    if not raw:
+        return []
+    if raw[0] == "[":
+        try:
+            v = json.loads(raw)
+            if isinstance(v, list):
+                return [str(x).strip() for x in v if str(x).strip()]
+        except Exception:
+            pass
+    return [p for p in re.split(r"[\s,]+", raw) if p]
+
+
 def _operator_config_path():
     """Locate the operator config: $OMNIGRAPH_CONFIG, else $OMNIGRAPH_HOME/config.yaml,
     else ~/.omnigraph/config.yaml."""
@@ -152,10 +168,7 @@ def _detect(need_urls=False):
 
     # 2. Operator graphs from user_config `graphs` = `server[#graph]` pointers.
     op = _read(_operator_config_path()) if need_urls else None
-    raw = os.environ.get("CLAUDE_PLUGIN_OPTION_GRAPHS", "") or ""
-    for ptr in re.split(r"[\s,]+", raw.strip()):
-        if not ptr:
-            continue
+    for ptr in _graphs_env():
         srv, _, gid = ptr.partition("#")
         extra = (" --graph %s" % gid) if gid else ""
         url = _block_field(op, "servers", srv, "url") if op else None
