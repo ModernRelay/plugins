@@ -2,9 +2,9 @@
 # omnigraph — capture-hygiene monitor (user scope only).
 # Watches the unmerged capture-branch (cc-*) backlog per graph; notifies when it
 # crosses a threshold. Open branches block `schema apply`, so a growing backlog
-# is worth surfacing. PROBE-FIRST: the exact `branch list --json` shape is not yet
-# verified (spike S-B), so on first sight we record the raw JSON and only notify
-# once the shape parses cleanly (parse-branches returns -1 on unknown shapes).
+# is worth surfacing. `branch list --json` shape is verified: {"branches": ["<name>", ...]}
+# (names only). parse-branches returns -1 on any unrecognized shape, so the monitor
+# stays quiet if the contract ever drifts; the raw JSON is still stashed once for inspection.
 # Set OMNI_MONITOR_ONCE=1 to run a single iteration (for tests).
 set -u
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"

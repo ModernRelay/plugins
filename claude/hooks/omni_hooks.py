@@ -230,8 +230,9 @@ def monitor_targets():
 
 def parse_branches():
     """Read `branch list --json` output on stdin; print the count of capture
-    branches (name starts with 'cc-'). Print -1 if the shape is unrecognized so
-    the monitor can stay quiet (the JSON shape is not yet verified)."""
+    branches (name starts with 'cc-'). Verified shape is {"branches": ["<name>", ...]}
+    (names only — no head commit id). Print -1 on an unrecognized shape so the
+    monitor stays quiet if the contract ever drifts."""
     try:
         data = json.loads(sys.stdin.read() or "null")
     except Exception:
