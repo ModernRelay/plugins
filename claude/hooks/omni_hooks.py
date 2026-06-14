@@ -187,6 +187,8 @@ def session_start():
         where.append("project cluster.yaml: " + ", ".join(cluster))
     lines = [
         "Omnigraph is configured — graphs available via the `omnigraph` CLI (%s)." % "; ".join(where),
+        "Load the `omnigraph:omnigraph-best-practices` skill before operating a graph — it carries "
+        "the operational rules (lint/plan/apply, schema & query patterns, data writes, gotchas).",
         "Consult the relevant configured graph before answering from it, and capture what "
         "the user states into it (use operator aliases / `--server <name>`; check the config).",
         "Read the LIVE schema before your first query of a graph (it drifts — memory-based "
