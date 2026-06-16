@@ -5,6 +5,11 @@ Dispatched by the bash wrappers:
     OMNI_EVENT='<event json>' python3 omni_hooks.py session-start
     OMNI_EVENT='<event json>' python3 omni_hooks.py prompt-nudge
 
+Targets the RFC-011 addressing model (the omnigraph release line): `--server <n>
+--graph <id>` to address a served graph, `--store file://…` for a local graph,
+`alias <name>` to run a stored query, `schema show` addressed by scope. (Omnigraph
+isn't released yet, so we don't carry the pre-RFC-011 forms.)
+
 Design rules:
 - Fail-open: any error => no output, exit 0. Never break a session.
 - The operator config is the source of truth for which graphs exist. The plugin
@@ -13,11 +18,7 @@ Design rules:
   Silent when neither exists.
 - No PyYAML dependency: we extract only the few keys we need from a constrained
   2-space-indented YAML subset.
-- CLI-version aware: RFC-011 reworked addressing (`--target`/`--alias`/`--uri`
-  removed; `alias` subcommand; `schema show --server <n> --graph <id>`; stores via
-  `--store file://…`). The released v0.7.0 carries it, but a pre-RFC-011 0.7.0 build
-  reports the SAME version string — so we detect by capability (`omnigraph alias`),
-  cached per binary, and emit the matching command forms either way.
+- No network/subprocess in the hooks (the graph-health monitor covers reachability).
 """
 
 import json
@@ -42,11 +43,6 @@ def _project_dir():
         return d
     ev = _event()
     return ev.get("cwd") or os.getcwd()
-
-
-def _state_dir():
-    return os.environ.get("CLAUDE_PLUGIN_DATA") or os.path.join(
-        os.environ.get("TMPDIR", "/tmp"), "omnigraph")
 
 
 def _read(path):
@@ -125,9 +121,8 @@ def _nested(text, parent, child):
 
 
 def _operator_config_path():
-    """$OMNIGRAPH_CONFIG, else $OMNIGRAPH_HOME/config.yaml, else ~/.omnigraph/config.yaml.
-    (Note: RFC-011 removed $OMNIGRAPH_CONFIG from the CLI, but honoring it here is
-    harmless and keeps tests/overrides working.)"""
+    """$OMNIGRAPH_HOME/config.yaml, else ~/.omnigraph/config.yaml. ($OMNIGRAPH_CONFIG
+    honored as an override for tests.)"""
     c = os.environ.get("OMNIGRAPH_CONFIG")
     if c:
         return os.path.expanduser(c)
@@ -135,92 +130,38 @@ def _operator_config_path():
     return os.path.join(home, "config.yaml")
 
 
-def _cli_caps():
-    """True if the installed CLI is the RFC-011 model (has the `alias` subcommand
-    in place of the `--alias` flag). Stat-cached per omnigraph binary so prompt-nudge
-    stays subprocess-free in steady state and recomputes only when the binary changes.
-    Tests: OMNI_FORCE_RFC011=1|0 forces the answer."""
-    forced = os.environ.get("OMNI_FORCE_RFC011")
-    if forced in ("0", "1"):
-        return forced == "1"
-    import shutil
-    binpath = shutil.which("omnigraph")
-    if not binpath:
-        return False  # no CLI on PATH → assume pre-RFC-011 (nudges are advisory anyway)
-    try:
-        st = os.stat(binpath)
-        sig = "%s:%d:%d" % (binpath, int(st.st_mtime), st.st_size)
-    except Exception:
-        sig = binpath
-    cache = os.path.join(_state_dir(), "cli-caps")
-    try:
-        c = open(cache).read().strip().split("\t")
-        if len(c) == 2 and c[0] == sig:
-            return c[1] == "1"
-    except Exception:
-        pass
-    import subprocess
-    rfc011 = False
-    try:
-        r = subprocess.run([binpath, "alias", "--help"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-        rfc011 = (r.returncode == 0)  # `alias` subcommand exists only post-RFC-011
-    except Exception:
-        rfc011 = False
-    try:
-        os.makedirs(_state_dir(), exist_ok=True)
-        with open(cache, "w") as f:
-            f.write("%s\t%s" % (sig, "1" if rfc011 else "0"))
-    except Exception:
-        pass
-    return rfc011
-
-
-# --- detection --------------------------------------------------------------
+# --- detection (RFC-011 addressing) ----------------------------------------
 
 def _detect(need_urls=False):
-    """Graph contexts, sourced from config (no plugin-side list), in CLI-version-aware
-    command forms:
-      - project-local cluster.yaml          -> mode 'cluster'  (scope project)
-      - every server in the operator config -> mode 'operator' (scope global)
+    """Graph contexts, sourced from config (no plugin-side list):
+      - project-local cluster.yaml          -> mode 'cluster'  (scope project), addressed --store file://…
+      - every server in the operator config -> mode 'operator' (scope global),  addressed --server <n> --graph <id>
     Returns dicts: name, mode, scope, schema_cmd, invoke, url.
-    `invoke` is the addressing for `branch list` (monitors); empty => not addressable.
+    `invoke` is the addressing for `branch list` (monitors); empty => not addressable
+    (operator servers need a graph id, taken from defaults.default_graph when set).
     """
-    rfc011 = _cli_caps()
     graphs = []
     pd = _project_dir()
     op = _read(_operator_config_path())
     default_graph = _nested(op, "defaults", "default_graph") if op else None
 
-    # 1. Project-local cluster deployment.
+    # 1. Project-local cluster deployment → a local store at graphs/<id>.omni.
     cl = _read(os.path.join(pd, "cluster.yaml"))
     if cl is not None:
         for g in (_block_keys(cl, "graphs") or [_nested(cl, "metadata", "name") or "graph"]):
-            if rfc011:
-                root = "file://%s" % os.path.join(pd, "graphs", "%s.omni" % g)
-                schema_cmd = "omnigraph schema show --store %s" % root
-                invoke = "--store %s" % root
-            else:
-                schema_cmd = ("omnigraph schema show graphs/%s.omni  "
-                              "# or against the running `omnigraph-server --cluster .`" % g)
-                invoke = "--uri graphs/%s.omni" % g
+            root = "file://%s" % os.path.join(pd, "graphs", "%s.omni" % g)
             graphs.append({"name": g, "mode": "cluster", "scope": "project",
-                           "schema_cmd": schema_cmd, "invoke": invoke, "url": None})
+                           "schema_cmd": "omnigraph schema show --store %s" % root,
+                           "invoke": "--store %s" % root, "url": None})
 
-    # 2. Operator graphs — every server declared in ~/.omnigraph/config.yaml.
+    # 2. Operator graphs — every server in ~/.omnigraph/config.yaml (multi-graph: need --graph).
     for name in _block_keys(op, "servers"):
         url = _block_field(op, "servers", name, "url") if need_urls else None
-        if rfc011:
-            # servers are multi-graph: addressing needs --graph. Use defaults.default_graph
-            # when set; the nudge shows <id> as a placeholder, the monitor skips if unknown.
-            gsel = (" --graph %s" % default_graph) if default_graph else " --graph <id>"
-            schema_cmd = "omnigraph schema show --server %s%s" % (name, gsel)
-            invoke = ("--server %s --graph %s" % (name, default_graph)) if default_graph else ""
-        else:
-            schema_cmd = "omnigraph --server %s schema show" % name
-            invoke = "--server %s" % name
+        gsel = (" --graph %s" % default_graph) if default_graph else " --graph <id>"
+        invoke = ("--server %s --graph %s" % (name, default_graph)) if default_graph else ""
         graphs.append({"name": name, "mode": "operator", "scope": "global",
-                       "schema_cmd": schema_cmd, "invoke": invoke, "url": url})
+                       "schema_cmd": "omnigraph schema show --server %s%s" % (name, gsel),
+                       "invoke": invoke, "url": url})
     return graphs
 
 
@@ -238,7 +179,6 @@ def session_start():
     if not graphs:
         return  # silent — no omnigraph config / project graph here
 
-    rfc011 = _cli_caps()
     servers = [g["name"] for g in graphs if g["scope"] == "global"]
     cluster = [g["name"] for g in graphs if g["scope"] == "project"]
     where = []
@@ -246,8 +186,6 @@ def session_start():
         where.append("servers in ~/.omnigraph/config.yaml: " + ", ".join(servers))
     if cluster:
         where.append("project cluster.yaml: " + ", ".join(cluster))
-    schema_eg = ("omnigraph schema show --server <name> --graph <id>" if rfc011
-                 else "omnigraph --server <name> schema show")
     lines = [
         "Omnigraph is configured — graphs available via the `omnigraph` CLI (%s)." % "; ".join(where),
         "Load the `omnigraph:omnigraph` skill before operating a graph — it carries the "
@@ -255,8 +193,9 @@ def session_start():
         "Consult the relevant configured graph before answering from it, and capture what "
         "the user states into it. Check the config for the graph + how to address it.",
         "Read the LIVE schema before your first query of a graph (it drifts — memory-based "
-        "queries reference dead fields): `%s > /tmp/omni-<name>.pg`, then read the file "
-        "(avoids stdout truncation). Writes go to a branch, never main." % schema_eg,
+        "queries reference dead fields): `omnigraph schema show --server <name> --graph <id> "
+        "> /tmp/omni-<name>.pg`, then read the file (avoids stdout truncation). Writes go to a "
+        "branch, never main.",
     ]
     _emit("SessionStart", "\n".join(lines))
 
@@ -266,7 +205,6 @@ def prompt_nudge():
     if not graphs:
         return  # silent
 
-    rfc011 = _cli_caps()
     ev = _event()
     sid = re.sub(r"\s+", "", str(ev.get("session_id") or ""))[:8] or "session"
     branch = "cc-%s" % sid
@@ -274,15 +212,11 @@ def prompt_nudge():
     capture_on = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE", "true").lower() != "false"
     domains = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE_DOMAINS", "") or DEFAULT_DOMAINS
 
-    mutate_cmd = "`omnigraph mutate <name>` (or `omnigraph alias <name>`)" if rfc011 else \
-                 "`omnigraph mutate` (or a mutate alias)"
-    query_cmd = "`omnigraph alias <name>`" if rfc011 else "`omnigraph query --alias <name>`"
-
     capture = ((" If this message states %s, capture it into the relevant configured graph — "
-                "%s onto branch `%s`, never main." % (domains, mutate_cmd, branch))
-               if capture_on else "")
-    retrieve = (" Before answering from a graph, retrieve first (%s); "
-                "empty = say so, don't invent." % query_cmd)
+                "`omnigraph mutate <name>` (or `omnigraph alias <name>`) onto branch `%s`, never main."
+                % (domains, branch)) if capture_on else "")
+    retrieve = (" Before answering from a graph, retrieve first (`omnigraph alias <name>`); "
+                "empty = say so, don't invent.")
     schema = " Read the graph's schema first if you haven't this session."
     _emit("UserPromptSubmit",
           "[omnigraph] Graphs are configured (~/.omnigraph/config.yaml).%s%s%s" % (capture, retrieve, schema))

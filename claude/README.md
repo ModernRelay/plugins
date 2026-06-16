@@ -44,10 +44,12 @@ Never symlink the `skills/` subfolder out to the omnigraph repo — installed pl
 ## Detection model (config-driven; no plugin graph list)
 
 The plugin nudges whenever omnigraph is configured, reading the graph set live from two surfaces — it keeps no list of its own:
-- **operator config** `~/.omnigraph/config.yaml` → every `servers:` entry (addressed `--server <name>`; auth via `omnigraph login`);
-- project-local **`cluster.yaml`** → the project's cluster graph(s).
+- **operator config** `~/.omnigraph/config.yaml` → every `servers:` entry (addressed `--server <name> --graph <id>`; auth via `omnigraph login`);
+- project-local **`cluster.yaml`** → the project's graph(s), addressed as a local store (`--store file://…/graphs/<id>.omni`).
 
-If neither is present, the hooks stay silent. The nudge points Claude at the configured graphs and lets it pick the relevant one — it does not name a fixed graph. The deprecated combined **`omnigraph.yaml`** is intentionally **not** detected; migrate it with `omnigraph config migrate --write` (splits into `cluster.yaml` + `~/.omnigraph/config.yaml`).
+If neither is present, the hooks stay silent. The nudge points Claude at the configured graphs and lets it pick the relevant one — it does not name a fixed graph.
+
+Targets the **RFC-011** addressing model (the omnigraph release line): `--server`/`--store`/`--cluster` scopes, `--graph <id>` selector, `alias <name>` to run a stored query. Omnigraph isn't released yet, so the plugin doesn't carry pre-RFC-011 forms (`--target`, the `--alias` flag, positional `http://`). The legacy combined `omnigraph.yaml` is not read by the CLI or detected here.
 
 ## Maintaining the vendored skill
 
@@ -56,12 +58,11 @@ OMNIGRAPH_REPO=/path/to/omnigraph scripts/sync-skill.sh        # defaults to ~/c
 ```
 Re-copies `skills/omnigraph` from `ModernRelay/omnigraph`'s `origin/main` (via `git archive`, so the clone's working tree is untouched) and trims the SKILL.md `description` to its terse, always-on variant. The skill is sourced from the omnigraph repo — not the cookbooks — so it tracks the CLI (RFC-011/012 land with the code).
 
-## Known limitations / open spikes
+## Known limitations
 
-- **Capture path**: the nudge points at `omnigraph mutate` / `mutate --alias` (the verified write surface). Operator aliases are read-only today and there is no confirmed stored-mutation HTTP route, so the plugin does not promise alias-based capture.
-- **`branch list --json` shape** is not yet verified upstream; `capture-hygiene` is **probe-first** — it records the raw JSON to `${CLAUDE_PLUGIN_DATA}` and only acts once the shape parses cleanly.
-- **Cluster schema-read** needs the derived graph root or a running `--cluster` server; SessionStart emits the instruction but does not execute it for cluster graphs.
-- **Operator `/healthz`** is skipped (no offline way to read a server URL from `~/.omnigraph/config.yaml` yet); the monitor covers reachability.
+- **Capture path**: the nudge points at `omnigraph mutate <name>` / `omnigraph alias <name>` — invoking a stored mutation by name. Capturing an arbitrary user-stated fact therefore depends on the graph exposing a matching stored mutation/alias (or an ad-hoc `mutate -e` against a local `--store`); the plugin nudges, it doesn't manufacture the write.
+- **`capture-hygiene` on operator servers needs a graph id.** Servers are multi-graph, so `branch list` needs `--graph`. The monitor uses `defaults.default_graph` from `~/.omnigraph/config.yaml` when set; otherwise it skips operator servers (local cluster/store graphs, whose id is in the path, are always covered). `branch list --json` shape is verified (`{"branches": ["<name>", …]}`); the monitor still returns quiet on any unrecognized shape.
+- **No version straddling.** Targets the RFC-011 release model only. On a pre-RFC-011 build the emitted commands (`alias`, `--store`, `schema show --server … --graph`) won't match — by design, since omnigraph isn't released yet.
 
 ## Compatibility
 
