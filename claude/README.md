@@ -9,7 +9,7 @@ A Claude Code plugin that makes Claude **use the [Omnigraph](https://github.com/
 | Component | What it does |
 |---|---|
 | **Skill** `omnigraph` | Vendored copy of the canonical agent skill from the `ModernRelay/omnigraph` repo (`skills/omnigraph`) — Seven Rules, schema/query patterns, data writes, gotchas; tracks the CLI. Fires on-demand when you do Omnigraph work. |
-| **Hook** `SessionStart` | Lists the graphs found in your config (operator `~/.omnigraph/config.yaml` servers + any project `cluster.yaml`) and injects a schema-first reminder. Silent when no omnigraph config is present. |
+| **Hook** `SessionStart` | Lists the active graphs found in your config (operator `~/.omnigraph/config.yaml` servers + any project `cluster.yaml`) and injects a schema-first reminder. Silent when no omnigraph config is present. No subprocess/network. |
 | **Hook** `UserPromptSubmit` | On every prompt, a ~1-line nudge: capture user-stated facts into the relevant configured graph (`omnigraph mutate` onto a per-session `cc-<session8>` branch, never `main`); retrieve before answering; read the schema first. |
 | **Monitor** `graph-health` | Polls `/healthz`; notifies only on an up↔down transition. |
 | **Monitor** `capture-hygiene` | Watches the unmerged `cc-*` capture-branch backlog (open branches block `schema apply`). |
