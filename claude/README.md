@@ -8,7 +8,7 @@ A Claude Code plugin that makes Claude **use the [Omnigraph](https://github.com/
 
 | Component | What it does |
 |---|---|
-| **Skill** `omnigraph-best-practices` | Vendored copy of the cookbooks skill (Seven Rules, schema authoring, gotchas, 0.7.0 config model). Fires on-demand when you do Omnigraph work. |
+| **Skill** `omnigraph` | Vendored copy of the canonical agent skill from the `ModernRelay/omnigraph` repo (`skills/omnigraph`) — Seven Rules, schema/query patterns, data writes, gotchas; tracks the CLI. Fires on-demand when you do Omnigraph work. |
 | **Hook** `SessionStart` | Lists the graphs found in your config (operator `~/.omnigraph/config.yaml` servers + any project `cluster.yaml`) and injects a schema-first reminder. Silent when no omnigraph config is present. |
 | **Hook** `UserPromptSubmit` | On every prompt, a ~1-line nudge: capture user-stated facts into the relevant configured graph (`omnigraph mutate` onto a per-session `cc-<session8>` branch, never `main`); retrieve before answering; read the schema first. |
 | **Monitor** `graph-health` | Polls `/healthz`; notifies only on an up↔down transition. |
@@ -39,7 +39,7 @@ ln -s "$PWD" ~/.claude/skills/omnigraph     # run from plugins/claude/
 # loads as omnigraph@skills-dir on next session
 ```
 
-Never symlink only the `skills/` subfolder out to the cookbooks repo — installed plugins can't reference files outside their root. The skill is a **real copy**; refresh it with `scripts/sync-skill.sh`.
+Never symlink the `skills/` subfolder out to the omnigraph repo — installed plugins can't reference files outside their root. The skill is a **real copy**; refresh it with `scripts/sync-skill.sh`.
 
 ## Detection model (config-driven; no plugin graph list)
 
@@ -52,9 +52,9 @@ If neither is present, the hooks stay silent. The nudge points Claude at the con
 ## Maintaining the vendored skill
 
 ```bash
-OMNIGRAPH_COOKBOOKS=/path/to/omnigraph-cookbooks scripts/sync-skill.sh
+OMNIGRAPH_REPO=/path/to/omnigraph scripts/sync-skill.sh        # defaults to ~/conductor/repos/omnigraph
 ```
-Re-copies `skills/omnigraph-best-practices/` from the cookbooks repo and trims the SKILL.md `description` to its terse, always-on variant.
+Re-copies `skills/omnigraph` from `ModernRelay/omnigraph`'s `origin/main` (via `git archive`, so the clone's working tree is untouched) and trims the SKILL.md `description` to its terse, always-on variant. The skill is sourced from the omnigraph repo — not the cookbooks — so it tracks the CLI (RFC-011/012 land with the code).
 
 ## Known limitations / open spikes
 

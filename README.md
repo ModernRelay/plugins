@@ -35,5 +35,5 @@ plugins/
 
 - One harness per top-level folder; the marketplace's `source` points at it (`./claude`).
 - Each plugin is self-contained — skills/hooks/monitors live under its own dir — so a marketplace install (which cache-copies the dir) works with no outward path references.
-- Vendored content (e.g. the `omnigraph-best-practices` skill under `claude/`) is a **real copy** kept in sync from its source repo via the plugin's own `scripts/` — never a symlink out of the plugin root.
+- Vendored content (e.g. the `omnigraph` skill under `claude/`, sourced from `ModernRelay/omnigraph`'s `skills/omnigraph`) is a **real copy** kept in sync via the plugin's own `scripts/` — never a symlink out of the plugin root.
 - Monitors require **user-scope** installation (Claude Code does not load plugin monitors at project scope).

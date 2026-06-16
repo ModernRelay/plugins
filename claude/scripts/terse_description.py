@@ -10,13 +10,14 @@ import re
 import sys
 
 TERSE = (
-    "Operate an Omnigraph graph database well (CLI + .pg schemas + .gq queries). "
-    "Use whenever you see `omnigraph` commands (query/mutate/load/schema/lint/branch/login/cluster), "
-    ".pg or .gq files, a cluster.yaml / omnigraph.yaml / ~/.omnigraph/config.yaml, S3 graph URIs, "
-    "bearer-authed graph endpoints, or 504s. Covers the two 0.7.0 config surfaces "
-    "(team cluster.yaml + operator ~/.omnigraph/config.yaml), schema plan/apply, query linting, "
-    "data writes (mutate; load --mode/--from), branches, embeddings, Cedar policy, and "
-    "remote-write verification. Read before any schema apply, load, .pg/.gq edit, or remote write."
+    "Store/retrieve knowledge & memory in an Omnigraph graph, and operate it (CLI + .pg "
+    "schemas + .gq queries). Use when capturing or recalling facts/notes/entities, building or "
+    "querying a knowledge graph / agent memory, or whenever you see `omnigraph` commands "
+    "(query/mutate/load/schema/lint/branch/login/alias/profile/cluster), .pg or .gq files, a "
+    "cluster.yaml / ~/.omnigraph/config.yaml, S3 graph URIs, bearer-authed endpoints, or 504s. "
+    "Covers the 0.7.0 config surfaces, schema plan/apply, query linting, data writes "
+    "(mutate; load --mode/--from), branches, embeddings, Cedar policy, and remote-write "
+    "verification. Read before any schema apply, load, .pg/.gq edit, or remote write."
 )
 
 

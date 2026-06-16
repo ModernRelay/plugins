@@ -42,10 +42,10 @@ omnigraph export $REPO --branch main --type Signal > signals.jsonl
 ## Branches
 
 ```bash
-omnigraph branch create --uri $REPO --from main <branch-name>
-omnigraph branch list --uri $REPO
-omnigraph branch merge --uri $REPO <branch-name> --into main
-omnigraph branch delete --uri $REPO <branch-name>
+omnigraph branch create --from main <branch-name> --store $REPO
+omnigraph branch list --store $REPO
+omnigraph branch merge <branch-name> --into main --store $REPO
+omnigraph branch delete <branch-name> --store $REPO
 ```
 
 All support `--json`.
@@ -103,7 +103,7 @@ See `references/search.md`.
 omnigraph init --schema schema.pg $REPO
 ```
 
-Creates a new repo at `$REPO` with the given schema. **It no longer scaffolds a config file** (RFC-008, 0.7.0) — start a `cluster.yaml` from the `references/cluster.md` template, or run `omnigraph config migrate` against an existing legacy `omnigraph.yaml`.
+Creates a new graph at `$REPO` with the given schema. Declare the deployment in a `cluster.yaml` (see `references/cluster.md`).
 
 **Strict by default (v0.6.0+):** `init` against a URI that already holds schema files errors with `AlreadyInitialized` instead of silently overwriting. Use `omnigraph init --force` to re-init deliberately. `--force` only skips the schema-file preflight — it does **not** purge existing Lance datasets.
 
@@ -119,20 +119,21 @@ omnigraph load --data seed.jsonl --mode merge $REPO
 omnigraph load --data delta.jsonl --branch feature-x --from main --mode merge $REPO
 ```
 
-`--mode` is **required** (no default): `merge`, `append`, or `overwrite`. `load` works against local **and** remote URIs. (`ingest` is a deprecated alias of `load --from main --mode merge`.) See `references/data.md`.
+`--mode` is **required** (no default): `merge`, `append`, or `overwrite`. `load` works against local **and** remote URIs. See `references/data.md`.
 
 ## Query / Mutate
 
 ```bash
-omnigraph query  --query queries/signals.gq --name get_signal --params '{"slug":"sig-foo"}'
-omnigraph mutate --query queries/mutations.gq --name add_signal --params '{"slug":"sig-foo",...}'
+omnigraph query  get_signal --query queries/signals.gq --params '{"slug":"sig-foo"}'    # ad-hoc file; <name> is positional
+omnigraph query  get_signal --server intel-dev --params '{"slug":"sig-foo"}'            # served stored query by name
+omnigraph mutate add_signal --query queries/mutations.gq --params '{"slug":"sig-foo",...}'
 ```
 
 With aliases:
 
 ```bash
-omnigraph query  --alias signal sig-foo
-omnigraph mutate --alias add-signal sig-foo "Name" "Brief" 2026-04-14T00:00:00Z 2026-04-14T00:00:00Z 2026-04-14T00:00:00Z
+omnigraph alias signal sig-foo
+omnigraph alias add-signal sig-foo "Name" "Brief" 2026-04-14T00:00:00Z 2026-04-14T00:00:00Z 2026-04-14T00:00:00Z
 ```
 
 > `query` and `mutate` also accept inline source via `-e/--query-string '<gq>'` instead of `--query <file>`.
@@ -162,32 +163,34 @@ omnigraph queries validate              # type-check the stored-query registry v
 omnigraph queries list                  # list registry query names, MCP exposure, and typed params
 ```
 
-`validate` opens the selected graph and type-checks every query in the `queries:` block — catches schema drift without restarting the server. `list` prints the selected registry. Select the registry with `--target <graph>` or `cli.graph`; with no graph selected, `list` shows only the top-level `queries:` block. Distinct from `lint` (which validates a single `.gq` file). See `references/stored-queries.md`.
+`validate` opens the addressed graph and type-checks every applied stored query against the live schema — catches drift without restarting the server. `list` prints that graph's registry. Address the graph with `--store <uri>` or a positional URI. Distinct from `lint` (which validates a single `.gq` file). See `references/stored-queries.md`.
 
-## Operator Config & Credentials (0.7.0)
+## Operator Config & Credentials
 
 ```bash
 echo "$TOKEN" | omnigraph login <server>   # store a bearer token in ~/.omnigraph/credentials (0600)
 omnigraph logout <server>                  # remove it (idempotent)
-omnigraph config migrate [--write]         # split a legacy omnigraph.yaml → cluster.yaml + ~/.omnigraph/config.yaml
 ```
 
-The operator config and `~/.omnigraph/credentials` are **auto-discovered — there is no flag to point at them.** `$OMNIGRAPH_HOME` relocates the `~/.omnigraph` *directory* (mainly for test isolation; not a way to pass a specific file path), and an absent file is just an empty layer (zero-config). Separately, `$OMNIGRAPH_CONFIG` stands in for the `--config` flag — which targets the **cluster directory / legacy `omnigraph.yaml` / server config**, never the operator config. See SKILL.md → *The two config surfaces*.
+The operator config and `~/.omnigraph/credentials` are **auto-discovered — there is no flag to point at them.** `$OMNIGRAPH_HOME` relocates the `~/.omnigraph` *directory* (mainly for test isolation), and an absent file is just an empty layer (zero-config). Separately, `$OMNIGRAPH_CONFIG` stands in for the `--config` flag — which targets the **cluster directory / server config**, never the operator config. See SKILL.md → *The two config surfaces*.
 
-## Config Resolution Order
+## Addressing a Graph
 
-When the CLI decides which graph to target:
+How the CLI resolves which graph a data command (`query`, `mutate`, `load`, `branch`, …) runs against. A remote is addressed with `--server` (a bare `http(s)://` URL is not a graph address).
 
-1. **Explicit `--uri` or positional URI** wins
-2. **`--server <name>`** (with optional `--graph <id>`) selects an operator-defined endpoint from `~/.omnigraph/config.yaml` — the modern remote path
-3. **`--target <name>`** selects a named graph from a legacy `omnigraph.yaml`
-4. **Config default (`cli.graph`)** wins last
+Precedence (highest first):
 
-For queries:
+1. **`--store <uri>`** or a **positional `file://`/`s3://` URI** — direct storage access (bypasses any server; no catalog, so stored-query *names* don't resolve). `--store` is exclusive with a positional URI and with `--server`.
+2. **`--server <name|url>`** (+ `--graph <id>` for a multi-graph server) — served/remote. A name resolves from `servers:` in `~/.omnigraph/config.yaml`; a literal `http(s)://` URL also works.
+3. **`--profile <name>`** (or `$OMNIGRAPH_PROFILE`) — a named scope bundle from `profiles:` in the operator config (binds one of server/cluster/store + a default graph).
+4. **Operator defaults** — `defaults.server` + `defaults.default_graph`, or `defaults.store` for a zero-flag local scope (mutually exclusive with `defaults.server`).
 
-1. **Explicit `--query <file>`** wins
-2. Otherwise the **alias's `query`** is used (if `--alias` set)
-3. Relative query paths resolve through **`query.roots`** in config
+Control-plane commands use `--config <dir>` (cluster); maintenance against a cluster-managed graph uses `--cluster <dir|s3://> --graph <id>`. Each command declares a **capability** — `any` / `served` / `direct` / `control` / `local` — shown in `omnigraph --help`; mis-addressing (e.g. `--server` on a `direct` verb, or a remote URI to `optimize`) fails loudly.
+
+For query source (`query`/`mutate`):
+
+1. **`--query <file>`** or **`-e/--query-string '<gq>'`** — exactly one (operator aliases are invoked via the separate `alias` subcommand)
+2. Relative `--query` paths resolve through **`query.roots`** in config
 
 For params:
 
@@ -227,8 +230,8 @@ omnigraph cluster refresh      --config <dir>          # re-observe live graphs;
 omnigraph cluster force-unlock <LOCK_ID> --config <dir>  # clear a crashed run's lock (exact id from status)
 ```
 
-Topology rule: `omnigraph schema apply` and `omnigraph init` are single-graph
-commands; in cluster mode their jobs belong to `cluster apply`. Data commands
-(`load`, `mutate`, branches) are identical in both — point them at the derived
-root (`<dir>/graphs/<id>.omni`, or `<storage>/graphs/<id>.omni` for an
+Topology rule: `omnigraph schema apply` and `omnigraph init` **refuse a
+cluster-managed graph** — in a cluster their jobs belong to `cluster apply`.
+Data commands (`load`, `mutate`, branches) work either way — point them at the
+derived root (`<dir>/graphs/<id>.omni`, or `<storage>/graphs/<id>.omni` for an
 S3-backed cluster). See `references/cluster.md`.
