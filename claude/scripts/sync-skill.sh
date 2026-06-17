@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Re-vendor the canonical `omnigraph` agent skill from the ModernRelay/omnigraph
 # repo (skills/omnigraph) into this plugin as a real copy — marketplace installs are
-# cache-copied, so a symlink to an external repo would not survive — then trim the
-# always-on description.
+# cache-copied, so a symlink to an external repo would not survive. The skill is
+# copied verbatim (no transforms — keeps this robust to upstream format changes).
 #
 # The skill lives in the omnigraph repo (not the cookbooks) so it tracks the CLI
 # (RFC-011/012 land with the code). We read it from origin/main via `git archive`,
@@ -34,8 +34,6 @@ fi
 rm -rf "${DST}" "${PLUGIN_DIR}/skills/omnigraph-best-practices"   # drop old + any prior name
 git -C "${REPO}" archive "${REF}" skills/omnigraph | tar -x -C "${PLUGIN_DIR}"
 cp "${PLUGIN_DIR}/LICENSE" "${DST}/LICENSE" 2>/dev/null || true   # skill frontmatter references a LICENSE
-python3 "${PLUGIN_DIR}/scripts/terse_description.py" "${DST}/SKILL.md"
 
 ver="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}/\1/p' "${DST}/SKILL.md" | head -1)"
-echo "synced omnigraph skill (version ${ver:-unknown}) from ${REPO}@${REF}:skills/omnigraph"
-echo "  -> ${DST} (description trimmed for always-on cost)"
+echo "synced omnigraph skill (version ${ver:-unknown}) from ${REPO}@${REF}:skills/omnigraph -> ${DST}"

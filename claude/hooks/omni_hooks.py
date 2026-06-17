@@ -85,6 +85,14 @@ def _cap(text, limit=49152):
     return text if len(text) <= limit else text[:limit] + "\n# … (truncated — read the file for the rest)"
 
 
+def _fenced(text):
+    """Wrap text in a code fence whose length exceeds any backtick run inside it,
+    so a value containing ``` can't break out of the block."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    f = "`" * max(3, longest + 1)
+    return "%syaml\n%s\n%s" % (f, text, f)
+
+
 def _emit(event_name, text):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": event_name,
@@ -110,11 +118,11 @@ def session_start():
         lines.append(
             "Your operator config below lists the servers (graphs), aliases, and defaults available "
             "to you. Address a graph with `--server <name> --graph <id>`; run a stored query with "
-            "`omnigraph alias <name>`.\n`%s`:\n```yaml\n%s\n```" % (op_path, _cap(_redact(op))))
+            "`omnigraph alias <name>`.\n`%s`:\n%s" % (op_path, _fenced(_cap(_redact(op)))))
     if cl is not None:
         lines.append(
             "This project is an omnigraph cluster (graphs live under `graphs/<id>.omni`).\n"
-            "`%s`:\n```yaml\n%s\n```" % (cl_path, _cap(_redact(cl))))
+            "`%s`:\n%s" % (cl_path, _fenced(_cap(_redact(cl)))))
     lines += [
         "Consult the relevant configured graph before answering from it, and capture what the user "
         "states into it. Writes go to a branch, never main.",

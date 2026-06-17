@@ -54,7 +54,7 @@ The nudge wording targets the **RFC-011** addressing model (the omnigraph releas
 ```bash
 OMNIGRAPH_REPO=/path/to/omnigraph scripts/sync-skill.sh        # defaults to ~/conductor/repos/omnigraph
 ```
-Re-copies `skills/omnigraph` from `ModernRelay/omnigraph`'s `origin/main` (via `git archive`, so the clone's working tree is untouched) and trims the SKILL.md `description` to its terse, always-on variant. The skill is sourced from the omnigraph repo — not the cookbooks — so it tracks the CLI (RFC-011/012 land with the code).
+Re-copies `skills/omnigraph` from `ModernRelay/omnigraph`'s `origin/main` (via `git archive`, so the clone's working tree is untouched) — **verbatim, no transforms**. The skill is sourced from the omnigraph repo (not the cookbooks), so it tracks the CLI (RFC-011/012 land with the code).
 
 ## Known limitations
 
