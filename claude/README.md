@@ -9,10 +9,8 @@ A Claude Code plugin that makes Claude **use the [Omnigraph](https://github.com/
 | Component | What it does |
 |---|---|
 | **Skill** `omnigraph` | Vendored copy of the canonical agent skill from the `ModernRelay/omnigraph` repo (`skills/omnigraph`) — Seven Rules, schema/query patterns, data writes, gotchas; tracks the CLI. Fires on-demand when you do Omnigraph work. |
-| **Hook** `SessionStart` | Lists the active graphs found in your config (operator `~/.omnigraph/config.yaml` servers + any project `cluster.yaml`) and injects a schema-first reminder. Silent when no omnigraph config is present. No subprocess/network. |
+| **Hook** `SessionStart` | Loads your operator config (`~/.omnigraph/config.yaml`) and any project `cluster.yaml` and passes them verbatim, so Claude reads the real servers/aliases/defaults — plus a schema-first reminder. Silent when no omnigraph config is present. No parsing, subprocess, or network. |
 | **Hook** `UserPromptSubmit` | On every prompt, a ~1-line nudge: capture user-stated facts into the relevant configured graph (`omnigraph mutate` onto a per-session `cc-<session8>` branch, never `main`); retrieve before answering; read the schema first. |
-| **Monitor** `graph-health` | Polls `/healthz`; notifies only on an up↔down transition. |
-| **Monitor** `capture-hygiene` | Watches the unmerged `cc-*` capture-branch backlog (open branches block `schema apply`). |
 
 The hooks are **stateless** and **fail-open** (any error → no output, never break a session). They stay completely silent in non-graph directories.
 
@@ -23,11 +21,11 @@ The hooks are **stateless** and **fail-open** (any error → no output, never br
 | `capture` | boolean (default `true`) | Master switch for the capture half of the nudge. Turn off for read-only sessions. |
 | `capture_domains` | string | Comma-separated kinds of info worth capturing; interpolated into the nudge. |
 
-The plugin has **no graph list of its own** — *which* graphs exist is read live from your **operator config** (`~/.omnigraph/config.yaml` `servers:`) plus any project `cluster.yaml`. It stores **no** endpoints or tokens; the CLI resolves URLs (operator config) and credentials (`omnigraph login <server>` → `~/.omnigraph/credentials`, or `OMNIGRAPH_TOKEN_<NAME>`) at call time. So adding/removing a graph is a one-place edit in `config.yaml` — the plugin picks it up with no reconfiguration.
+The plugin has **no graph list of its own** and does **no config parsing** — at session start it loads your **operator config** (`~/.omnigraph/config.yaml`) plus any project `cluster.yaml` and passes them to Claude verbatim (secret-bearing keys redacted defensively, though the operator config holds none). It stores **no** endpoints or tokens; the CLI resolves URLs and credentials (`omnigraph login <server>` → `~/.omnigraph/credentials`, or `OMNIGRAPH_TOKEN_<NAME>`) at call time. Adding/removing a graph is a one-place edit in `config.yaml` — the plugin picks it up with no reconfiguration and is robust to config-format changes (it never keys off specific fields).
 
 ## Install
 
-**User scope is required** — Claude Code does not load plugin monitors at project scope.
+Install at **user scope** (the default) so it's active across all projects — that's the personal-graph-everywhere use case.
 
 ```bash
 # Via the marketplace (release): cache-copied, self-contained
@@ -41,15 +39,15 @@ ln -s "$PWD" ~/.claude/skills/omnigraph     # run from plugins/claude/
 
 Never symlink the `skills/` subfolder out to the omnigraph repo — installed plugins can't reference files outside their root. The skill is a **real copy**; refresh it with `scripts/sync-skill.sh`.
 
-## Detection model (config-driven; no plugin graph list)
+## Detection model (config-driven; no parsing)
 
-The plugin nudges whenever omnigraph is configured, reading the graph set live from two surfaces — it keeps no list of its own:
-- **operator config** `~/.omnigraph/config.yaml` → every `servers:` entry (addressed `--server <name> --graph <id>`; auth via `omnigraph login`);
-- project-local **`cluster.yaml`** → the project's graph(s), addressed as a local store (`--store file://…/graphs/<id>.omni`).
+The plugin fires whenever omnigraph is configured — detected by the **presence** of either surface (a cheap existence check, no key parsing):
+- **operator config** `~/.omnigraph/config.yaml` (servers, aliases, defaults — addressed `--server <name> --graph <id>`; auth via `omnigraph login`);
+- project-local **`cluster.yaml`** (graphs under `graphs/<id>.omni`, addressed `--store file://…`).
 
-If neither is present, the hooks stay silent. The nudge points Claude at the configured graphs and lets it pick the relevant one — it does not name a fixed graph.
+If neither exists, the hooks stay silent. SessionStart passes the config file(s) to Claude so it reads the real graph set; the per-prompt nudge points Claude at the configured graphs and lets it pick the relevant one.
 
-Targets the **RFC-011** addressing model (the omnigraph release line): `--server`/`--store`/`--cluster` scopes, `--graph <id>` selector, `alias <name>` to run a stored query. Omnigraph isn't released yet, so the plugin doesn't carry pre-RFC-011 forms (`--target`, the `--alias` flag, positional `http://`). The legacy combined `omnigraph.yaml` is not read by the CLI or detected here.
+The nudge wording targets the **RFC-011** addressing model (the omnigraph release line): `--server`/`--store`/`--cluster` scopes, `--graph <id>` selector, `alias <name>` to run a stored query. Omnigraph isn't released yet, so the plugin doesn't carry pre-RFC-011 forms (`--target`, the `--alias` flag, positional `http://`). The legacy combined `omnigraph.yaml` is not read by the CLI or detected here.
 
 ## Maintaining the vendored skill
 
@@ -61,11 +59,10 @@ Re-copies `skills/omnigraph` from `ModernRelay/omnigraph`'s `origin/main` (via `
 ## Known limitations
 
 - **Capture path**: the nudge points at `omnigraph mutate <name>` / `omnigraph alias <name>` — invoking a stored mutation by name. Capturing an arbitrary user-stated fact therefore depends on the graph exposing a matching stored mutation/alias (or an ad-hoc `mutate -e` against a local `--store`); the plugin nudges, it doesn't manufacture the write.
-- **`capture-hygiene` on operator servers needs a graph id.** Servers are multi-graph, so `branch list` needs `--graph`. The monitor uses `defaults.default_graph` from `~/.omnigraph/config.yaml` when set; otherwise it skips operator servers (local cluster/store graphs, whose id is in the path, are always covered). `branch list --json` shape is verified (`{"branches": ["<name>", …]}`); the monitor still returns quiet on any unrecognized shape.
-- **No version straddling.** Targets the RFC-011 release model only. On a pre-RFC-011 build the emitted commands (`alias`, `--store`, `schema show --server … --graph`) won't match — by design, since omnigraph isn't released yet.
+- **No version straddling.** The nudge wording targets the RFC-011 release model only. On a pre-RFC-011 build the emitted commands (`alias`, `--store`, `schema show --server … --graph`) won't match — by design, since omnigraph isn't released yet. (Harmless: nudges are advisory text Claude can adapt.)
 
 ## Compatibility
 
 - **`omnigraph` CLI**: ≥ 0.7.0 (operator config `~/.omnigraph/config.yaml`, `omnigraph login`, `--server`). The deprecated `omnigraph.yaml` is not supported — `omnigraph config migrate --write` moves you onto the operator config.
-- **Claude Code**: skill + hooks work broadly; **monitors require ≥ 2.1.105** (and user-scope install). The manifest declares them via `experimental.monitors`, so `claude plugin validate` on an older standalone CLI (e.g. 2.1.98) reports `Unrecognized key: "experimental"` — expected, and harmless on current Claude Code, which recognizes the field and otherwise treats unknown keys as warnings.
-- **Dependencies**: `python3` and `curl` (both standard on macOS/Linux). No `jq`, no PyYAML, no GNU `timeout` required.
+- **Claude Code**: skill + two hooks; no version-gated components, so `claude plugin validate` passes clean.
+- **Dependencies**: `python3` only (the hooks). No `jq`, no PyYAML, no `curl`.

@@ -1,17 +1,14 @@
 {
   "name": "omnigraph",
-  "description": "Makes Claude use the omnigraph CLI well: reads the live schema before querying, retrieves from the graph instead of guessing, and captures what the user states. Knowledge + conscience (skill + nudge hooks + ambient monitors); no execution surface of its own.",
+  "description": "Makes Claude use the omnigraph CLI well: reads the live schema before querying, retrieves from the graph instead of guessing, and captures what the user states. Knowledge + conscience (skill + nudge hooks); no execution surface of its own.",
   "author": {
     "name": "ModernRelay",
     "url": "https://github.com/ModernRelay"
   },
-  "homepage": "https://github.com/ModernRelay/omnigraph-cookbooks",
+  "homepage": "https://github.com/ModernRelay/omnigraph",
   "repository": "https://github.com/ModernRelay/plugins",
   "license": "MIT",
   "keywords": ["omnigraph", "graph", "schema", "memory", "retrieval", "capture"],
-  "experimental": {
-    "monitors": "./monitors/monitors.json"
-  },
   "userConfig": {
     "capture": {
       "type": "boolean",

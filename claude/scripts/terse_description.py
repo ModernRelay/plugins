@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Rewrite a vendored SKILL.md's frontmatter `description:` to the terse,
-plugin-specific variant. The cookbooks repo keeps a rich description (good for
-`npx skills add` discovery); inside the plugin the description is always-on token
-cost every session at user scope, so we trim it here on every re-sync.
+plugin-specific variant. The omnigraph repo keeps a rich description (good for
+discovery there); inside the plugin the description is always-on token cost every
+session at user scope, so we trim it here on every re-sync.
 
 Usage: terse_description.py <path-to-SKILL.md>
 """
