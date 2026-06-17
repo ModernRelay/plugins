@@ -10,9 +10,9 @@ A Claude Code plugin that makes Claude **use the [Omnigraph](https://github.com/
 |---|---|
 | **Skill** `omnigraph` | Vendored copy of the canonical agent skill from the `ModernRelay/omnigraph` repo (`skills/omnigraph`) — Seven Rules, schema/query patterns, data writes, gotchas; tracks the CLI. Fires on-demand when you do Omnigraph work. |
 | **Hook** `SessionStart` | Loads your operator config (`~/.omnigraph/config.yaml`) and any project `cluster.yaml` and passes them verbatim, so Claude reads the real servers/aliases/defaults — plus a schema-first reminder. Silent when no omnigraph config is present. No parsing, subprocess, or network. |
-| **Hook** `UserPromptSubmit` | On every prompt, a ~1-line nudge: capture user-stated facts into the relevant configured graph (`omnigraph mutate` onto a per-session `cc-<session8>` branch, never `main`); retrieve before answering; read the schema first. |
+| **Hook** `UserPromptSubmit` | On every prompt, a ~1-line **high-level** nudge: if the answer might live in a configured graph, query it first (don't guess); capture user-stated facts into the relevant graph. No command syntax — the skill carries the *how*. |
 
-The hooks are **stateless** and **fail-open** (any error → no output, never break a session). They stay completely silent in non-graph directories.
+The hooks are **stateless** and **fail-open** (any error → no output, never break a session), and stay completely silent in non-graph directories. The nudges give *behavior* (query-first, capture), not commands — so they're version-agnostic; the `omnigraph:omnigraph` skill supplies the CLI syntax.
 
 ## Configuration (`/plugin` at enable time)
 
@@ -47,7 +47,7 @@ The plugin fires whenever omnigraph is configured — detected by the **presence
 
 If neither exists, the hooks stay silent. SessionStart passes the config file(s) to Claude so it reads the real graph set; the per-prompt nudge points Claude at the configured graphs and lets it pick the relevant one.
 
-The nudge wording targets the **RFC-011** addressing model (the omnigraph release line): `--server`/`--store`/`--cluster` scopes, `--graph <id>` selector, `alias <name>` to run a stored query. Omnigraph isn't released yet, so the plugin doesn't carry pre-RFC-011 forms (`--target`, the `--alias` flag, positional `http://`). The legacy combined `omnigraph.yaml` is not read by the CLI or detected here.
+The nudges are **command-free** — they give behavior (query-first, capture-to-a-branch), and the `omnigraph:omnigraph` skill supplies the CLI syntax for whatever version is installed. So the plugin carries no addressing assumptions and needs no change across CLI versions. (The legacy combined `omnigraph.yaml` is not read by the CLI or detected here.)
 
 ## Maintaining the vendored skill
 
@@ -58,8 +58,7 @@ Re-copies `skills/omnigraph` from `ModernRelay/omnigraph`'s `origin/main` (via `
 
 ## Known limitations
 
-- **Capture path**: the nudge points at `omnigraph mutate <name>` / `omnigraph alias <name>` — invoking a stored mutation by name. Capturing an arbitrary user-stated fact therefore depends on the graph exposing a matching stored mutation/alias (or an ad-hoc `mutate -e` against a local `--store`); the plugin nudges, it doesn't manufacture the write.
-- **No version straddling.** The nudge wording targets the RFC-011 release model only. On a pre-RFC-011 build the emitted commands (`alias`, `--store`, `schema show --server … --graph`) won't match — by design, since omnigraph isn't released yet. (Harmless: nudges are advisory text Claude can adapt.)
+- **Capture is model-mediated.** The nudge reminds Claude to capture; *how* (which stored mutation/alias, branch convention) comes from the skill and the graph's own setup. Capturing an arbitrary user-stated fact depends on the graph exposing a way to write it — the plugin nudges, it doesn't manufacture the write.
 
 ## Compatibility
 

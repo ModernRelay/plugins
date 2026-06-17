@@ -110,25 +110,21 @@ def session_start():
         return  # silent — omnigraph not configured here
 
     lines = [
-        "Omnigraph is configured — operate it via the `omnigraph` CLI.",
-        "Load the `omnigraph:omnigraph` skill before operating a graph — it carries the "
-        "operational rules (lint/plan/apply, schema & query patterns, data writes, gotchas).",
+        "Omnigraph is configured — you have graph(s) available via the `omnigraph` CLI.",
+        "Load the `omnigraph:omnigraph` skill before working with a graph — it has the how "
+        "(commands, addressing, schema/query patterns, data writes, gotchas).",
     ]
     if op:
-        lines.append(
-            "Your operator config below lists the servers (graphs), aliases, and defaults available "
-            "to you. Address a graph with `--server <name> --graph <id>`; run a stored query with "
-            "`omnigraph alias <name>`.\n`%s`:\n%s" % (op_path, _fenced(_cap(_redact(op)))))
+        lines.append("Your operator config below lists the graphs/servers, aliases, and defaults "
+                     "available to you:\n`%s`:\n%s" % (op_path, _fenced(_cap(_redact(op)))))
     if cl is not None:
-        lines.append(
-            "This project is an omnigraph cluster (graphs live under `graphs/<id>.omni`).\n"
-            "`%s`:\n%s" % (cl_path, _fenced(_cap(_redact(cl)))))
+        lines.append("This project is an omnigraph cluster (graphs under `graphs/<id>.omni`):\n"
+                     "`%s`:\n%s" % (cl_path, _fenced(_cap(_redact(cl)))))
     lines += [
-        "Consult the relevant configured graph before answering from it, and capture what the user "
-        "states into it. Writes go to a branch, never main.",
-        "Read the LIVE schema before your first query of a graph (it drifts — memory-based queries "
-        "reference dead fields): `omnigraph schema show --server <name> --graph <id> > /tmp/omni-<name>.pg`, "
-        "then read the file (avoids stdout truncation).",
+        "For any question, first consider whether the answer might live in one of these graphs — "
+        "if so, query the graph rather than guessing (empty result = say so, don't invent).",
+        "Capture facts the user states into the relevant graph (on a review branch, never main).",
+        "Read a graph's live schema before querying it — it drifts, so don't query from memory.",
     ]
     _emit("SessionStart", "\n".join(lines))
 
@@ -137,21 +133,16 @@ def prompt_nudge():
     if not _has_graph_context():
         return  # silent
 
-    ev = _event()
-    sid = re.sub(r"\s+", "", str(ev.get("session_id") or ""))[:8] or "session"
-    branch = "cc-%s" % sid
-
     capture_on = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE", "true").lower() != "false"
     domains = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE_DOMAINS", "") or DEFAULT_DOMAINS
 
-    capture = ((" If this message states %s, capture it into the relevant configured graph — "
-                "`omnigraph mutate <name>` (or `omnigraph alias <name>`) onto branch `%s`, never main."
-                % (domains, branch)) if capture_on else "")
-    retrieve = (" Before answering from a graph, retrieve first (`omnigraph alias <name>`); "
-                "empty = say so, don't invent.")
-    schema = " Read the graph's schema first if you haven't this session."
+    retrieve = (" If answering this might draw on facts a configured graph holds, query the graph "
+                "first rather than guessing — empty result = say so, don't invent.")
+    capture = ((" If it states new %s worth keeping, capture them into the relevant graph "
+                "(review branch, not main)." % domains) if capture_on else "")
     _emit("UserPromptSubmit",
-          "[omnigraph] Graphs are configured (~/.omnigraph/config.yaml).%s%s%s" % (capture, retrieve, schema))
+          "[omnigraph] Graph(s) configured.%s%s (The `omnigraph:omnigraph` skill has the how.)"
+          % (retrieve, capture))
 
 
 def main():
