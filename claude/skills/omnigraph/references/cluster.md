@@ -1,128 +1,231 @@
-# Cluster Mode — Declarative Deployments
+# Cluster deployments
 
-## Contents
-- The model
-- The loop (validate → import → plan → apply → serve)
-- The config contract (`cluster.yaml` vs `~/.omnigraph/config.yaml`)
-- Serving (`--cluster`, config-free bucket boot)
-- Recovery cheat-sheet
+A cluster declares graphs, schemas, stored queries, Cedar policy and runtime
+bindings in a directory containing `cluster.yaml`. One `--target` selects where
+commands execute. Target kind determines which operations are available.
+`--config DIR` supplies source files; it never selects a destination.
 
-The cluster control plane (omnigraph >= 0.7.0) manages a whole deployment —
-graphs, schemas, stored queries, Cedar policies — as **declared files in one
-directory**, converged Terraform-style. It is the **only way to serve** a
-graph (the server is cluster-only); the data-plane operations in the other
-references work against the cluster's graphs unchanged.
+## Source and destination
 
-## The model
-
-```
-company-brain/
-├── cluster.yaml        # the deployment: graphs, schemas, queries, policies
+```text
+company-brain/                 # declared source, safe to version in Git
+├── cluster.yaml
 ├── schema.pg
-├── queries/*.gq
-├── *.policy.yaml
-├── graphs/<id>.omni    # DERIVED — created by apply, never by hand (gitignore)
-└── __cluster/          # ledger + catalog + approvals — local state (gitignore)
+├── queries/people.gq
+└── graph.policy.yaml
+
+company-data/                  # selected direct root, never version in Git
+├── graphs/<id>.<incarnation>.omni            # created by apply
+└── __cluster/                 # deployment authority
 ```
 
 ```yaml
-# cluster.yaml
+# company-brain/cluster.yaml
 version: 1
-# storage: s3://my-bucket/clusters/company-brain   # optional — put ledger,
-#   catalog, and graph roots on S3 object storage (default: this folder)
 state: { backend: cluster, lock: true }
 graphs:
   knowledge:
     schema: schema.pg
-    queries: queries/    # the .gq files ARE the declaration — every `query <name>` registers
-policies:
-  base: { file: base.policy.yaml, applies_to: [knowledge] }  # or [cluster] for server-level
+    queries: queries/
 ```
 
-`queries` also accepts a file list (`[a.gq, b.gq]`) or a fine-grained
-`name: { file: ... }` map. Discovery is loud: unparseable files and duplicate
-names across files fail validation.
+Referenced source paths are relative to the configuration directory. Query
+folders discover immediate `.gq` files; malformed sources and duplicate names
+refuse. A declared `storage:` is an optional equality assertion against the
+selected root. Direct commands resolve a relative assertion against the source
+directory. Server submission requires an absolute assertion or no `storage:`.
+Omitting `storage:` never sends writes to the source directory.
 
-## The loop (memorize this)
+Registered direct targets pin a local `file://` URI. Inline direct targets
+accept local paths and `file://` URIs and, with the server stopped, an inline
+`s3://` cluster root for `cluster plan`, `apply`, `status`, `force-unlock` and
+`upgrade-ledger` and for direct maintenance with `--graph` (region from
+`AWS_REGION` or `AWS_DEFAULT_REGION`; see
+[S3 cluster roots](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/s3-cluster-roots.md)); an
+inline `s3://` graph, without `--graph`, serves the direct reads and `init`,
+`schema apply` and `load` for a graph nobody serves.
+Every direct writer on the root (`cluster apply`, maintenance) takes the
+cluster's admission lock. Maintenance keeps it after it finishes; `cluster
+apply` releases it after convergence and settlement on local storage and S3.
+If release is unconfirmed, compare the apply's admission ID with the current
+holder before taking any recovery action. Reading a recorded deployment ID
+leaves the lock unchanged. `cluster plan` and
+`cluster status` only observe the lock, and `cluster status --json` reports the
+current holder's `lock_id`. Before the next writer or the server starts,
+establish that the holder has stopped and its I/O has settled, then release
+that exact ID with `cluster force-unlock`. Never release a lock you only
+observed. Every other command (`mutate`, `branch create|delete|merge`, `commit
+publish|drop`, `blob put|clear`, `changes`, `cluster observe`, `policy`) and
+any `az://` address refuses an inline cloud target: select a registered server
+or managed target, whose host holds the cloud storage settings and
+credentials.
+
+## Direct bootstrap
 
 ```bash
-omnigraph cluster validate --config .              # parse + typecheck everything
-omnigraph cluster import   --config .              # one-time: create the state ledger
-omnigraph cluster plan     --config .              # preview — REQUIRED reading before apply
-omnigraph cluster apply    --config . --as <you>   # converge (idempotent)
-omnigraph-server --cluster . --bind 127.0.0.1:8080 --unauthenticated  # serve (local dev)
+mkdir -p ./company-data
+omnigraph cluster validate --config ./company-brain
+omnigraph cluster plan --target ./company-data --config ./company-brain --json
+omnigraph cluster apply --target ./company-data --config ./company-brain --as act-alice --json
+# Start the server after apply confirms success.
+omnigraph-server --cluster file:///absolute/company-data --bind 127.0.0.1:8080 --unauthenticated
 ```
 
-- **`apply` creates graphs** at `graphs/<id>.omni` — there is no separate
-  `omnigraph init` in cluster mode.
-- **Schema changes**: edit the `.pg`, `plan` shows the engine's real migration
-  steps (`add_property`, `drop_property [soft]`, `unsupported: …`), `apply`
-  migrates the live graph. **Soft drops only** — data-loss migrations are not
-  reachable from cluster apply (prior versions retain dropped columns).
-- **Applied = serving on the next server restart.** No hot reload.
-- **`storage: s3://bucket/prefix`** (optional) puts the entire cluster — state
-  ledger, lock, content-addressed catalog, recovery sidecars, approval
-  artifacts, and the derived graph roots (`<storage>/graphs/<id>.omni`) — on
-  S3-compatible object storage. The ledger CAS uses S3 conditional writes and
-  the lock becomes genuinely cross-machine. Absent, everything defaults to the
-  config directory (byte-compatible with pre-existing clusters). Credentials
-  come from the standard `AWS_*` env contract, never `cluster.yaml`.
-- **`--as <actor>` attributes every run** (sidecars, audit, engine commits).
-  Defaults from your operator config's `operator.actor`; required for `approve`.
-- **Destructive changes are gated**: removing a graph from `cluster.yaml`
-  blocks with `approval_required` until
-  `omnigraph cluster approve graph.<id> --config . --as <you>` records a
-  digest-bound approval. Any config/state drift after approving invalidates it.
-- **Drift**: `cluster refresh` re-observes live graphs and marks out-of-band
-  changes `drifted`; the next `apply` converges them back to the declaration.
-- **Data is NOT cluster's job**: rows flow through `omnigraph load / mutate`
-  against the derived roots, with branches as usual.
+`validate` is source-only and takes no target. Every backend command needs an
+explicit target or the configured `defaults.target`; there is no folder fallback.
+The CLI prints the resolved target on stderr before execution. `.` in
+`--config .` means the current source directory. Source-bearing direct/server
+plan and apply default that source path to `.`.
 
-## The config contract (do not blur this)
+Direct apply creates graphs, not rows; use `load` or `mutate` for data. It
+releases its admission lock after convergence and settlement on local storage
+and S3. An unconverged writable apply or a writable apply on Azure retains admission. Before an
+exact-ID unlock of a kept lock, exclude other writers and establish prior I/O
+settlement. A lock is cooperative exclusion,
+not fencing for older binaries or raw storage tools. Azure writers also require
+`omnigraph-azure-admission` and remain a qualification preview.
 
-| File | Owns | Read by |
-|---|---|---|
-| `cluster.yaml` | the deployment: graph set, schemas, stored queries, policy bindings, storage | `cluster` commands; the `--cluster` server |
-| `~/.omnigraph/config.yaml` | per-operator: identity (`operator.actor`), named `servers:`, output defaults, personal aliases | data-plane CLI commands (tokens live in `~/.omnigraph/credentials` via `omnigraph login`) |
+## Live server deployment
 
-Cluster commands read the operator config for **exactly one thing**: the actor
-default when `--as` is omitted (`--as` > `operator.actor`). A `--cluster` server
-reads it for **nothing** — boot from cluster state XOR the operator file, never
-a merge.
-Address a cluster-managed graph's data directly with `--store <storage>/graphs/<id>.omni`,
-or via `--server`/aliases against a serving instance — that is ergonomics, not
-coupling.
+Configure `production` as a server target with `auth: {provider: token, source: {store: {}}}`;
+see [operator configuration](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/cli/targets.md).
 
-## Serving
+```bash
+printf '%s' "$TOKEN" | omnigraph credentials set --target production --stdin
+omnigraph cluster plan --target production --config . --json
+omnigraph cluster apply --target production --config . --timeout 1800 --json
+omnigraph cluster status --target production --deployment-id ID --wait --timeout 1800 --json
+omnigraph query find_person --target production --params '{"name":"Alice"}' --json
+```
 
-`omnigraph-server --cluster <dir>` is exclusive (cannot combine with a URI,
-`--target`, or `--config`), always multi-graph (`/graphs/{id}/...`), and
-fail-fast: missing/pending/tampered state refuses boot with a remedy. Every
-declared query is exposed (`GET /graphs/<id>/queries`, `POST
-/graphs/<id>/queries/<name>`); Cedar bundles attach via `applies_to`
-(`cluster` → server-level gate incl. `graph_list`; `graph.<id>` → that
-graph's gate incl. `invoke_query`). Bearer tokens and bind stay process-level
-(env/flags).
+A named server target uses only its declared auth provider. Remote
+inline URLs and Unix socket targets are unsupported.
+The server derives the actor from authentication;
+`--as` on a server `plan` or `apply` only asserts it, and another actor is
+refused with `actor_mismatch` and exit 4 before anything is submitted. The
+applied policy must grant `config_manage`, plus graph
+permissions required by schema changes or deletion. Proposed permissions cannot
+authorize their own installation.
 
-**Config-free serving.** `--cluster` also accepts the storage-root URI
-directly — `omnigraph-server --cluster s3://bucket/prefix` boots from the
-applied revision on the bucket with **no checkout of the config repo**. The
-ledger and catalog on the bucket are the whole deployment artifact; policy
-bundles serve as digest-verified content from the catalog. The preferred
-container shape is **bucket, no volume** (AWS ECS / Railway recipes in the
-omnigraph repo's `docs/user/deployment.md`). For a mounted config directory
-instead, `OMNIGRAPH_CLUSTER=<dir>` works and the image ships the CLI for
-in-container `cluster apply`.
+Live apply keeps the process and writer owner, drains affected requests, applies
+schemas and installs matching queries/policies/runtime bindings. Other graphs
+keep serving. Across graphs this is not one transaction. Schema changes remain
+main-only and require one live branch; query-only changes create no graph commit.
+Removing a graph declaration deletes its managed root and retained history.
+Review plan output and retain backups before applying a removal. External Blob
+source objects are not deleted; provider version retention may keep older bytes.
 
-## Recovery cheat-sheet
+Apply reports its original deployment ID before submission. It normally waits
+for convergence and activation; `--no-wait` returns after acceptance. A timeout
+(default 300 seconds, maximum 3600) stops local waiting, not execution. Observe
+the same ID instead of creating a new attempt. `active` describes this runtime;
+a durable completion receipt alone does not prove activation. Wait for
+`in_progress: false` before another deployment. An initiating actor can observe
+its retained receipt after losing management permission; aggregate status and
+new deployments still require current permission.
 
-| Symptom | Fix |
-|---|---|
-| Apply crashed mid-run | run `cluster apply` again — sidecars + sweep reconcile |
-| Held lock | `cluster status` (shows lock id) → `cluster force-unlock <LOCK_ID> --config .` |
-| Lost/corrupt `state.json` | `cluster import` rebuilds from config + live graphs, then `apply` |
-| Server refuses to boot | the error names its remedy (usually `cluster refresh` + `apply`, restart) |
-| `approval_stale` warning | re-run `cluster approve` — the plan changed since you approved |
+## Source-free inspection and recovery
 
-Full reference: the omnigraph repo's `docs/user/clusters/index.md` (operator guide)
-and `docs/user/clusters/config.md` (every key, flag, and diagnostic).
+```bash
+omnigraph cluster status --target file:///srv/company-data --deployment-id ID --json
+# Only after prior-owner and native/control-I/O quiescence:
+omnigraph cluster force-unlock LOCK_ID --target file:///srv/company-data
+omnigraph cluster apply --target file:///srv/company-data --deployment-id ID --writers-stopped --json
+```
+
+On a direct root, an ID-bearing apply without `--config` uses captured deployment
+evidence. It observes completed results and needs explicit `--target` plus
+`--writers-stopped` for recovery effects. An ID-bearing fresh source submission
+requires `--config DIR`; it cannot also carry the recovery attestation. Reusing
+an existing ID with identical captured source only observes; it never executes
+again. Different input refuses. Server ID-only apply refuses: use status.
+When a started schema change or a deletion touches a graph with an applied
+policy, add `--as <ACTOR>`: an actor with `schema_apply`, and also `read` for a
+deletion. A caller the policy refuses, or no `--as`, gets `policy_denied`
+before recovery takes the lock.
+
+Reconciliation never replays uncertain schema execution or graph creation.
+Unknown results stay outstanding. Accepted deletion can continue removing only
+its originally recorded root. Declaring the graph ID again allocates a fresh root.
+Select the current graph with the cluster target and `--graph <id>`. A settled partial result permits a corrective
+successor from achieved state; it does not roll back completed graphs. Output
+failure also leaves outcome uncertain, so retain the ID, root and lock.
+On `deployment_root_mismatch`, run `cluster status --deployment-id ID` at the
+original root named in the error. Reconcile the same ID there if it is still
+outstanding. If the original root is missing, stop writers, settle prior I/O,
+and restore the backup at the original path before checking the ID.
+
+Create a fresh cluster root for ledger v5. Use the originating build to
+operate older roots. The current release stamps
+`state.json` for every writer admission and `operations.json` before serving.
+Managed claims require graph storage format 19 or later. The serving admission
+claims each graph's `main` before accepting writes.
+To publish directly on a stopped cluster's claimed `main`, pass `--claim`
+to the direct command and supply an actor permitted `branch_claim` when
+policy is installed. A direct command reuses its admission on subsequent
+opens of that root. Use `--claim` with `commit publish` when taking ownership
+to publish a proposal. Creating a proposal with `as commit` refuses the flag.
+On a cluster graph the flag claims `main` only. For a `load --from` that
+creates a branch, the actor needs `change` on the destination and
+`branch_create` from the source to the destination before the claim.
+A merge that retires a named source with `--delete-branch` also publishes on
+`main`. A command that writes only to a named branch refuses `--claim`,
+including a merge from `main`, which cannot be retired.
+After stamp contention inspect the current lock and status before retrying.
+A server that observes a replaced lock or stamp closes admission on every graph.
+Look up prior work by its original ID with the current owner. Finish outstanding
+work with its originating build before upgrading. Missing graph roots and schema
+drift require authoritative repair or backup restoration.
+
+## Managed clusters
+
+A profile pins API, organization and one auth provider for one identity. A managed
+target references it and pins cluster ID/incarnation plus an optional endpoint.
+Graph work needs that endpoint and an explicit/default graph. See
+[registration](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/cli/targets.md#login-and-registration).
+
+```bash
+omnigraph login --profile work
+omnigraph cluster list --profile work --json
+omnigraph cluster create demo --profile work --no-wait --json
+omnigraph target add production --profile work --cluster CLUSTER_ID
+omnigraph cluster pull --target production --out source --json
+omnigraph cluster push --target production --config source --expected-revision REV --message 'Update schema'
+omnigraph cluster plan --target production --rev NEW_REV --json
+omnigraph cluster apply --target production --plan PREVIEW_ID --json
+omnigraph cluster status DELIVERY_ID --target production --json
+omnigraph cluster operation OPERATION_ID --profile work --wait --json
+```
+
+Managed plan/apply use pushed source revisions/previews and reject local
+`--config`. Only push captures local source. Pull creates a new directory with
+source files and no destination metadata. Create returns identity without
+changing any target or directory. Delete/undo require the selected cluster;
+`--incarnation` is an equality attestation, never an override.
+
+Lifecycle pending and accepted identities live under the operator home's
+`lifecycle/`, partitioned by API and organization. Retry an uncertain request
+with the same principal, exact arguments and key. Accepted history is bounded;
+full custody refuses instead of evicting evidence. Preserve old journals and
+preserve matching legacy folder evidence explicitly with `config recover-operations
+--source DIR --profile work`. This does not convert configuration or
+submit operations; resume with the original verified principal and original key.
+
+Managed graph commands acquire missing identity credentials without replaying
+submitted mutations. Credential issuance grants connectivity, not graph
+permissions; applied Cedar policy remains authoritative. `cluster token --target
+production` administers the cached credential explicitly; `--ttl` requests a
+lifetime the service may shorten, and `expires_at` reports the one it issued.
+
+## Serving and references
+
+The server binary keeps its independent `--cluster DIR|URI` boot contract. A URI
+boots from applied resources without a source checkout. It never reads the CLI
+operator target file. Boot errors attributable to one graph quarantine that graph
+unless `--require-all-graphs` is set; global failures refuse startup. `/readyz`
+reports graph counts and `/graphs` requires `graph_list`. The bounded shutdown
+uses `--shutdown-grace-seconds` (default 25) and exits 2 if drain expires.
+
+See [clusters](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/clusters/index.md) for deployment and recovery,
+[cluster configuration](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/clusters/config.md) for configuration and limits, and
+[managed lifecycle](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/cli/managed-lifecycle.md) for service operations and custody.

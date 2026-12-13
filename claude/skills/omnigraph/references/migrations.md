@@ -1,65 +1,158 @@
-# Migration & Deprecations (pre-0.7.0 → 0.7.0)
+# Upgrading to the Current Release
 
-The rest of this skill teaches the **current 0.7.0 surface only**. Consult this page solely when you meet an old config file, command, flag, route, or error and need its current form. Pre-0.7.0 spellings keep working as deprecated aliases (they print a warning) unless marked **removed**.
+The rest of this skill describes the current CLI and HTTP contract. This page
+covers moving a 0.13 deployment to it and the offline conversion this binary
+performs. A graph in any other storage format is rebuilt by export and load
+with the binary that wrote it; the
+[upgrade guide](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/upgrade.md) owns that procedure.
 
-## Config files
+Current HTTP integrations must use exactly `Omnigraph-Http-Api: 0.14`, including
+the current routes, shapes and credentials. A `0.13` peer is refused before data
+dispatch or graph access. Earlier prerelease 0.14 builds share the header and
+header admission cannot distinguish their older shapes; refresh clients,
+server and integrations together. See [server policy](server-policy.md).
 
-| Before (pre-0.7.0) | Now (0.7.0) |
-|---|---|
-| `omnigraph.yaml` (one combined file) | **`cluster.yaml`** (team deployment) + **`~/.omnigraph/config.yaml`** (operator) |
-| `cli.actor` | `operator.actor` |
-| `cli.graph` / `server.graph` | `defaults.default_graph` (+ `defaults.server`) |
-| `targets:` / `target:` | `graphs:` / `graph:` |
-| `omnigraph init` scaffolds `omnigraph.yaml` | `init` scaffolds nothing — start a `cluster.yaml` from [`cluster.md`](cluster.md) |
+## Storage formats this binary serves
 
-- **`omnigraph.yaml` is fully removed in 0.7.0** — no CLI command or server reads it, and there is **no `config migrate`**. Move team settings to `cluster.yaml` and personal settings (identity, `servers:`, `defaults:`, `aliases:`) to `~/.omnigraph/config.yaml` by hand.
+Check `omnigraph version` and the command's `--help` before using these
+instructions. This skill tracks the current CLI/server contract, including
+`Omnigraph-Http-Api: 0.14`; older HTTP contracts are unsupported, and a
+request across contracts is refused with `api_contract_mismatch` before any
+effect. The engine
+reports `internal-schema 20 (serves v14 to v20)`: the storage format of a
+graph it creates, then the range it serves. A v14 or v15 branch is served as
+it is and stamped v16 by its first publication; no publication stamps a
+branch v17, v18 or v19. Offline storage upgrade targets v19. A fresh graph starts at v20, with durable cleanup releases. New graphs use `__id`/`__src`/`__dst` system columns; a graph
+that already spells them `id`/`src`/`dst` keeps its physical columns. A
+standalone v8, v9 or v13 graph is converted in place by the offline
+`omnigraph upgrade`; any other format is rebuilt by export and load. See
+[converting a graph](migrations.md#convert-a-v8-v9-or-v13-graph).
+Read [migration guidance](migrations.md) before replacing a
+deployed binary.
 
-## CLI addressing (RFC-011)
+## Upgrade to the 0.14 HTTP API
 
-| Before | Now |
-|---|---|
-| `--target <name>` | **removed** — use `--server <name\|url>`, `--store <uri>`, or `--profile <name>` (SKILL.md → *Addressing a graph*) |
-| positional `http(s)://` URL → a server | **removed** — address a remote with `--server <url>` |
-| `--as` on a served (remote) write | no-op — the server resolves the actor from the bearer token (`--as` applies to direct `--store` writes) |
-| `--cluster-graph <id>` | **removed** — `--cluster <dir\|uri>` is a global scope; pick the graph with `--graph <id>`. `--graph` now selects within a `--server` *or* `--cluster` scope |
-| `query`/`mutate` `--name <q>` + positional graph URI / `--uri` | **removed** — the query name is the **positional** (`omnigraph query <name>`): a bare `<name>` invokes a served stored query (kind-asserted), `--query`/`-e` is the ad-hoc lane. Address the graph via `--server`/`--store`/`--profile` (not a positional URI on query/mutate) |
+Regenerate SDKs from the current OpenAPI document: graph operation IDs lose
+`cluster_`, path arguments become `branch_name`, `query_name` and
+`deployment_id`, response types use `Output`, and string enum types omit that
+suffix. Blob selectors and change results share `EntityKind`; URLs and enum
+values are unchanged.
 
-## Server boot & schema (RFC-011)
+Read `actor_id` instead of `actor` from HTTP and MCP access results.
+`omnigraph access --json` carries `protocol: 2` for this shape; update scripts
+that expect protocol 1. For HTTP commit lists, use `listing=unpublished` or
+`listing=unattached`; omit `listing` or use `listing=history` for history.
+Both retired boolean keys are refused even when false or combined with
+`listing`. Non-history listings still refuse `limit` and `page_token`.
 
-| Before | Now |
-|---|---|
-| `omnigraph-server <URI>` / `--config omnigraph.yaml` / `--target` / single-graph flat routes | **removed** — the server is **cluster-only**: `omnigraph-server --cluster <dir\|s3://>`; all HTTP is nested under `/graphs/<id>/...` (flat routes → 404) |
-| `omnigraph schema apply` on a cluster-managed graph | **refused** — evolve cluster graphs via `cluster apply` (the ledger). `schema apply` still works on a non-cluster store or via `--server` |
-| `policy …` / `queries validate` via `--config omnigraph.yaml` | `policy validate\|test\|explain` reads `--cluster <dir>` (+ `--graph`); `queries validate` takes the store URI |
+After the server upgrade, reconnect MCP clients and refresh cached tool schemas
+through `tools/list`. Clients with fixed response types must update them to
+`actor_id` before reconnecting. The HTTP header does not fence `/mcp`, so old
+MCP clients are not automatically refused; protocol negotiation is unchanged.
+See the [migration note](https://github.com/ModernRelay/omnigraph/blob/main/changelog.d/http-contract-014.breaking.md)
+and [MCP guide](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/mcp.md#upgrade-tool-schemas).
 
-## CLI verbs
+Fresh graphs use storage format 20. Cleanup records which historical roots it releases before it starts deleting files. An existing root stays at its format. To use releases with existing data, export it and load it into a fresh graph.
 
-| Before | Now |
-|---|---|
-| `omnigraph ingest …` | `omnigraph load --from main --mode merge …` |
-| `omnigraph read` | `omnigraph query` |
-| `omnigraph change` | `omnigraph mutate` |
-| `omnigraph query lint` / `query check` | `omnigraph lint` |
-| `omnigraph query --alias <n>` / `mutate --alias <n>` | `omnigraph alias <n>` (dedicated subcommand; the `--alias` flag was removed) |
+## Upgrade 0.13 graphs to 0.14
 
-## HTTP routes
+A graph written by released 0.13 (format 14) needs no export, rebuild or
+offline upgrade: 0.14 serves formats 14 to 16, and the first ordinary
+publication on a branch stamps it 16, in a cluster too. Opening the graph or
+a no-op does not. Until then `as commit`, `commit publish` and `commit drop`
+refuse a branch at 14, and `as unattached branch` refuses one at 14 or 15. To
+stamp a standalone graph first, stop every process using it, back up the
+whole root and run `omnigraph upgrade --target ./graph.omni --check --json`,
+then without `--check`: the stamp-only route (`stamp-v14-to-v16` in 0.14,
+`stamp-v14-to-v19` in the current binary, which stamps 19) writes one
+metadata-only commit per live branch, main first, with `main`'s commit
+recording every branch in the catalog and preserving its native ref; a
+run that stops is finished by running it again. `upgrade` refuses cluster graphs; publish ordinarily on the
+branch instead. A binary refuses a graph stamped above the formats it
+serves, so upgrade every binary first.
+See the [0.13 to 0.14 checklist](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/upgrade-0.14.md).
 
-| Before | Now |
-|---|---|
-| `POST /ingest` | `POST /load` |
-| `POST /read` | `POST /query` |
-| `POST /change` | `POST /mutate` |
+## Operator configuration rewrite
 
-The old routes remain as **deprecated aliases** (retained indefinitely), carrying `Deprecation: true` + `Link: <successor>` response headers.
+The operator file is `version: 1`, and the CLI refuses the 0.13 format with
+no importer. Replace account targets and connections with profiles, flatten every
+`auth` to one provider object, and split managed identities into separate profiles.
+Change managed target `connection` to `profile` and `defaults.connection` to
+`defaults.profile`; remove `default_auth` and `--auth`. Standalone identities
+use separate targets; reinstall their stored tokens with `credentials set
+--target NAME --stdin` rather than guessing an old named identity. Use `--profile`
+instead of `--connection` and `login --create-profile NAME` for explicit setup.
+Bare login uses the existing default profile.
+`config recover-operations --source DIR --profile NAME` preserves matching
+folder lifecycle evidence; keep the old operator home and reconcile unresolved
+operations under the original identity and key. See the primary
+[operator reference](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/cli/targets.md#upgrade-from-the-old-format).
 
-## Server token resolution
+## Convert a v8, v9 or v13 graph
 
-| Before | Now |
-|---|---|
-| `graphs.<name>.bearer_token_env` in `omnigraph.yaml` | `omnigraph login <server>` → `~/.omnigraph/credentials`, or `OMNIGRAPH_TOKEN_<NAME>` |
+The current binary serves storage formats 14 to 20 and refuses a v8 or v9
+graph on open, naming `omnigraph upgrade`. Its `upgrade` converts a
+standalone v8, v9 or v13 graph straight to 19 in place and keeps branches,
+commit ids and commit history; no table row is rewritten. Each branch moves
+from its ref file into `main`'s catalog: `main`'s commit records a row for
+every branch and one for each retired ref (a deleted branch whose commits are
+kept, or a 0.11.x schema-apply lock that a finished apply or the upgrade
+retired), so `work.rows_written` can be larger than the branch count. The
+native refs under `_refs/branches/` continue to address those trees. `--to-format`
+accepts 19 for an in-place conversion. The same command is the only way a v14 to v18 graph
+reaches 19: no publication stamps a branch 17, 18 or 19, and a graph the current
+binary creates starts at 20. The upgrade is offline and cannot verify that itself: stop
+every server, reader, writer and maintenance process, take and verify a
+backup of the whole graph root (rollback is restoring that backup), then
+with the current binary:
 
-The client bearer token now comes only from `OMNIGRAPH_TOKEN_<NAME>` or the credentials file — the `omnigraph.yaml` `bearer_token_env` chain is gone with the file.
+If a retired tree has an archive and no native ref, the offline upgrade reports
+`unsupported_source`. Use the originating binary to clean the stopped graph
+and retry, or export if the tree is still retained.
 
-## Older removals (still worth knowing)
+```bash
+omnigraph upgrade --target ./graph.omni --check --json
+omnigraph upgrade --target ./graph.omni --json
+omnigraph commit list --target ./graph.omni --json
+```
 
-- The transactional **Run** state machine, its `/runs` routes, and the `run_publish` / `run_abort` Cedar actions were **removed in v0.4.0**. Writes publish directly — use `GET /commits` for history and the `change` action for write gating; `/runs` returns 404.
+`--check` writes nothing. A run without `--check` marks the graph as pending,
+which every normal open refuses, and a run that stops is resumed by the same
+command with the same executable. Never delete the marker or anything under
+`__history/`. The result is stamped 19, which binaries serving only up to 18
+refuse: upgrade every binary first. The refusal message on open still shows
+positional `<graph>` examples; pass the graph with `--target`. A v8 or v9
+source brings these with it:
+
+- Its schema is read from `_schema.pg`, `_schema.ir.json` and
+  `__schema_state.json` at the graph root, which must be present, consistent
+  and match the tables' columns. The upgrade leaves them in place; formats 14
+  to 19 never read them, and they go stale at the next schema apply. Every
+  pre-upgrade commit is recorded under the one schema live at the upgrade,
+  since that format kept only the latest schema.
+- A `.staging` schema object or a recovery file is refused until a
+  read-write open with the binary that wrote the graph resolves it. A leftover
+  `__schema_apply_lock__` branch is handled by the upgrade.
+- Where an earlier `cleanup` ran on the source, a commit can outlive the
+  table versions it names: it stays listed, a read at it is refused, and a
+  `cleanup` whose policy retains it refuses its tables
+  (`is absent from the listing`) and still exits 0.
+  `cleanup --keep 1 --confirm` passes unless a branch base, merge base or tag
+  is such a commit; deleting that branch or tag releases it.
+- A v8 graph keeps its legacy `id`/`src`/`dst` system columns through the
+  upgrade. `schema upgrade-system-columns --target ./graph.omni [--check] [--json]`
+  then respells it to `__id`/`__src`/`__dst` in one graph commit without
+  changing the storage format. It still needs only `main` and no property
+  beginning with `_`, refuses a cluster-managed graph and has no reverse; a
+  run interrupted before it publishes changes nothing and is rerun.
+- A cluster-managed graph is not converted: export with the build that wrote
+  it, then `init` and `load --mode overwrite` with the current binary.
+- The conversion does not rebuild full-text indexes. A search refused with
+  `FullTextIndexRebuildRequired` needs `omnigraph index rebuild --kind
+  full-text --target ./graph.omni --branch <branch>` on each live branch that
+  searches text.
+
+The [upgrade guide](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/upgrade.md#storage-upgrade)
+owns the findings table, the limits and the recovery actions. Upgrade the CLI,
+server and HTTP integrations together: every protected request needs the
+`Omnigraph-Http-Api: 0.14` header described at the top of this page.

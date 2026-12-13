@@ -2,8 +2,7 @@
 
 ## Contents
 - Embeddings are schema-declared
-- Generating embeddings
-- Embeddings + `load --mode merge` interaction
+- Offline embedding pipeline
 - Search functions in queries
 - The key pattern: scope first, rank second
 - Model / config
@@ -16,76 +15,89 @@ Vector embeddings and text search in Omnigraph.
 node Chunk {
     text: String
     chunk_index: I32
-    embedding: Vector(3072) @embed("text") @index
+    embedding: Vector(1536) @embed("text", model="openai/text-embedding-3-large") @index
     createdAt: DateTime
 }
 ```
 
 - `Vector(N)` — fixed-size float vector
-- `@embed("source_prop")` — what text field to embed from (quoted string)
-- `@index` — enables vector search on this field
+- `@embed("source_prop", model="model-id")` — associates the vector with its
+  String source and, optionally, the exact model space
+- `@index` — declares derived index intent and can accelerate vector search;
+  correctness falls back to an exact scan when coverage is missing
 
-The schema says **where** embeddings live and **what** they come from. Queries don't recompute; they read.
+The schema says **where** embeddings live and **what** they come from. It does
+not populate vectors during mutation or load. Supply required vectors in input
+or prepare JSONL with the offline command. A nullable `Vector(N)?` target may
+remain null even when its source text is supplied.
 
-## Generating Embeddings
+## Offline Embedding Pipeline
 
-### First time / refresh missing
+`omnigraph embed` transforms JSONL files; it does **not** mutate a graph:
 
 ```bash
-omnigraph embed --seed embed-config.yaml
+omnigraph embed --input raw.jsonl --output embedded.jsonl --spec embeddings.json
 ```
 
-Default mode is `fill_missing` — only generates embeddings for rows without one.
+The spec maps each type to its vector and the one source property its
+`@embed` names; `fields` must hold exactly that property:
 
-### Re-embed everything
-
-```bash
-omnigraph embed --seed embed-config.yaml --reembed_all
+```json
+{ "dimension": 1536, "types": { "Chunk": { "target": "embedding", "fields": ["text"] } } }
 ```
 
-Use when:
-- You changed the source field: `@embed("body")` → `@embed("title")`
-- You mutated text at scale and need fresh embeddings
-- You switched embedding models (rare)
+The source value is embedded exactly as stored, with no type or field-name
+template, which is also how a text `nearest($c.embedding, $q)` embeds `$q`; a
+chunk whose text equals the query lies at distance zero under a
+role-independent model. A record with an absent, null or blank source gets no
+vector. Vectors from older `omnigraph embed` builds embedded a
+`type: <T>\n<field>: <value>` template; regenerate them with `--reembed-all`.
 
-### Selective refresh
+By default it fills missing vectors. Load the output explicitly afterward.
+
+Use the same file/spec form with `--reembed-all` to replace selected vectors,
+or `--clean` to remove them. `--type` and `--select` narrow the records. A seed
+manifest is an alternative:
 
 ```bash
+omnigraph embed --seed embed-config.yaml --reembed-all
+omnigraph embed --seed embed-config.yaml --clean
 omnigraph embed --seed embed-config.yaml --select "Chunk:chunk_index=42"
 ```
 
-Regenerate only rows matching the selector.
-
-### Clean (delete) embeddings
-
-```bash
-omnigraph embed --seed embed-config.yaml --clean
-```
-
-## Embeddings + `load --mode merge` Interaction
-
-**`load --mode merge` does NOT recompute embeddings.**
-
-If you update rows whose source fields feed into `@embed(...)`, the source updates but the embedding stays stale.
-
-Two fixes:
-1. Run `omnigraph embed --reembed_all` after the merge
-2. Use `load --mode overwrite` instead, which re-triggers embedding on load
+Changing source text, source-property metadata, or model requires generating
+replacement vectors; neither `merge` nor `overwrite` does that automatically.
 
 ## Search Functions in Queries
 
-All ranking functions require `limit N` — they're order operators, not filters.
+Ranking functions lead the `order` clause. `nearest` and `rrf` require `limit N`;
+BM25 alone does not, though a limit keeps output bounded. `nearest` sorts by
+ascending distance and `bm25` by descending relevance; secondary keys follow
+the score, then entity IDs break ties. This order also holds through traversals.
+A `bm25` ordering reads every text match before the final sort, so equal-score
+rows at a `limit` cutoff are chosen by the secondary keys and then entity ID,
+not by scan order.
+
+Omit a direction on a search key: a relevance ranking orders most relevant
+first, so `asc` on a `bm25(...)` or `rrf(...)` key is refused at type checking
+(`T54`; a redundant `desc` is accepted), and any direction after
+`nearest(...)` is a parse error. Only one search function may lead `order`; one in a later position is
+refused at type checking (`T42`), so `lint` reports it.
 
 ### Vector similarity
 
 ```gq
-query nearest_chunks($q: Vector(3072)) {
+query nearest_chunks($q: Vector(1536)) {
     match { $c: Chunk }
     return { $c.text }
     order { nearest($c.embedding, $q) }
     limit 10
 }
 ```
+
+The query value may also be a `String` (`$q: String`): the configured embedding
+provider embeds it at query time. When `@embed(..., model=...)` records a
+model, the resolved provider model must match it exactly.
 
 ### BM25 text ranking
 
@@ -101,13 +113,58 @@ query top_titles($q: String) {
 ### Hybrid (Reciprocal Rank Fusion)
 
 ```gq
-query hybrid($vq: Vector(3072), $tq: String) {
+query hybrid($vq: Vector(1536), $tq: String) {
     match { $d: Doc }
     return { $d.slug, $d.title }
     order { rrf(nearest($d.embedding, $vq), bm25($d.title, $tq)) }
     limit 10
 }
 ```
+
+### Projecting scores
+
+Repeat the leading order expression to return its score:
+
+```gq
+query scored_titles($q: String) {
+    match { $d: Doc }
+    return { $d.slug, bm25($d.title, $q) as score }
+    order { bm25($d.title, $q) }
+    limit 10
+}
+```
+
+`nearest(...) as distance` works the same way and returns squared L2
+distance, and `rrf(...) as score` returns the fused score as `F64`. Without an
+alias, the result column is `d._score`, `d._distance`, or `d._rrf` (named after
+the first arm's binding). A different expression, or one without the matching
+leading order key, is refused (`T33`), including a `nearest`/`bm25` that
+appears only as an `rrf` arm. Ranks under aggregates (`T32`) and full-text
+predicates (`T35`) cannot be projected.
+
+A search ordering may accompany aggregates, but it only selects the rows that
+are aggregated: the top-`limit` window under `nearest`, every text match under
+`bm25`. Groups are not score-ranked: keys written after the search function
+order the groups (or `return distinct` rows), then every group key ascending;
+with none, output is unordered. Projecting a score beside an aggregate is
+refused (`T9`).
+
+### What a ranked read reports
+
+A read ordered by `nearest`, `bm25` or `rrf` carries a `ranking` object in its
+JSON envelope (`query --json`, `--format toon`, the `--format jsonl` metadata
+line, `POST /query`, stored-query calls):
+
+```json
+"ranking": { "by": "rrf", "order": "descending", "exhaustive": true, "score_columns": ["score"] }
+```
+
+`order` is `ascending` for a `nearest` distance and `descending` for a `bm25`
+or fused score. `exhaustive: false` means the `ann_nprobes` cap left
+partitions unsearched, so a nearer row may exist (raise `ann_nprobes`); `bm25`
+is always exhaustive, and `rrf` is when every `nearest` arm is. `score_columns`
+lists the returned columns that hold the ranking's own score. A read whose
+order is no search has no `ranking`.
 
 ### Text filter (not ranking — no `limit` required)
 
@@ -116,19 +173,34 @@ match {
     $d: Doc
     search($d.title, $q)          // full-text filter
     fuzzy($d.title, $q, 2)        // fuzzy filter, max 2 edits
-    match_text($d.body, $q)       // phrase filter
+    match_text($d.body, $q)       // regular full-text filter (not phrase search)
 }
 ```
 
+A full-text call (`search`, `fuzzy`, `match_text`, `bm25`) needs a full-text
+index on its property: a one-column `@index` or `@key` on a free-text String
+node property. A call on any other property, an enum included, is refused at
+type checking (`T27`); compare enums with `=`. The analyzer folds case and
+stems, so `"deep"` matches `"Deep Learning"`. `search`, `fuzzy` and
+`match_text` must stand alone or be compared `= true`, joined only by `and`;
+`= false`, `not search(...)` and `or` are refused (`T38`). Negate with a
+block: `not { search($d.title, $q) }`.
+
+`fuzzy` matches nothing under the default tokenizer today: a misspelled term
+such as `"pubic"` for `"public"` returns no rows, and only the exact token
+matches (the GQT case `text_search_fuzzy_and_match_text_filters` pins this).
+Use `search` or `match_text` until that changes.
+
 ## The Key Pattern: Scope First, Rank Second
 
-Filter with graph traversal before invoking vector or text ranking. Ranking over a narrow set is both cheaper and more relevant.
+Filter with graph traversal before invoking vector or text ranking. Constrain the ranked binding with a traversal or filter so the ranking answers within that scope: `limit 10` then means the top ten that satisfy the pattern.
 
 ```gq
-query related_chunks($artifact_slug: String, $q: Vector(3072)) {
+query related_chunks($artifact_slug: String, $q: Vector(1536)) {
     match {
-        $a: InformationArtifact { slug: $artifact_slug }
+        $c: Chunk                                 // the ranked binding
         $c partOfArtifact $a                      // scope: only this artifact's chunks
+        $a.slug = $artifact_slug
     }
     return { $c.text }
     order { nearest($c.embedding, $q) }           // rank: vector similarity within scope
@@ -136,15 +208,79 @@ query related_chunks($artifact_slug: String, $q: Vector(3072)) {
 }
 ```
 
-Don't rank over the entire chunk set if you know a traversal can narrow it first.
+Scoping fixes the answer, not always the cost: a `nearest` or `rrf` scan
+prefilters to the traversal's eligible entities only when they are few:
+within `OMNIGRAPH_RRF_GATE_RATIO` of the ranked type (default 10%) and at most
+`OMNIGRAPH_RRF_GATE_MAX_IDS` (default 100000). Otherwise, and
+always for a standalone `bm25`, the ranked type is scanned and the traversal
+keeps the rows it reaches.
+
+The ranked binding starts the traversal whichever binding `match` declares
+first, and whether or not it is declared: with `$a: InformationArtifact { … }`
+first, then `$c partOfArtifact $a`, ranked on `$c`, the query ranks `Chunk`
+and keeps the chunks the traversal reaches. An `rrf` whose two arms rank two
+bindings one traversal connects is refused at type checking (`T59`).
+
+A standalone `nearest` ordering widens an underfilled candidate set, finally
+using an exact scan if needed to fill the limit with available survivors.
+An `rrf` vector arm retains a top-k window: an entity outside that window has
+no vector contribution, so filtering through a traversal can shorten or change
+the fused answer. Full-text arms in `rrf` remain unbounded over their eligible
+matches.
+
+A `nearest` scan uses only the IVF_FLAT, L2 vector index Omnigraph builds; an
+index written another way (another metric, quantized vectors, HNSW) is
+skipped and every row is ranked flat.
+
+An indexed `nearest` scan reads a bounded number of partitions per index delta
+(`OMNIGRAPH_ANN_NPROBES`, default 20; `0` removes the cap) and widens only to
+fill the limit, so a filled limit does not make the ANN ranking exact. A scoped
+`nearest` whose survivors are always fewer than `limit` pays an exact
+whole-type pass on every execution. `OMNIGRAPH_RRF_GATE_RATIO` and
+`OMNIGRAPH_RRF_GATE_MAX_IDS` tune the prefilter that a selective traversal
+pushes into a `nearest` or `rrf` scan; leave them unset in normal operation.
+
+`OMNIGRAPH_ANN_NPROBES` and `OMNIGRAPH_RRF_PLAN` are not free tunables. Each is
+the process default of a session setting (`ann_nprobes`, `request` scope;
+`rrf_plan`, `process` scope): the server reads it once at startup and the CLI once per run, a
+value outside the setting's row refuses that start instead of running a
+default, and `show all;` reports the setting with its value and source. An
+ad-hoc query may set `ann_nprobes` for itself (`set ann_nprobes = 40;` before
+the declaration, `--set ann_nprobes=40`, or the `settings` field of
+`POST /query`); `rrf_plan` is refused in a served request.
 
 ## Model / Config
 
-Omnigraph uses **two distinct embedding clients** — don't conflate them:
+The offline command and a served graph have separate configuration surfaces,
+but must resolve to the same provider/model space. Stored and query vectors
+must match the schema's `Vector(N)` dimension; recording `model=` on `@embed`
+makes that contract explicit.
 
-| Client | When it runs | Default model | Configured via |
-|--------|--------------|---------------|----------------|
-| **Engine / load-time** | At load, when an `@embed("source")` field is populated (and `omnigraph embed`) | `gemini-embedding-2-preview` (3072-dim) | `GEMINI_API_KEY`, `OMNIGRAPH_GEMINI_BASE_URL`, `OMNIGRAPH_EMBED_*`, `OMNIGRAPH_EMBEDDINGS_MOCK` |
-| **Compiler / query-time** | When a query passes a *string* to a ranking op (e.g. `nearest($c.embedding, "some text")`) and the server auto-embeds it | `text-embedding-3-small` (OpenAI-style) | `NANOGRAPH_EMBED_MODEL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `NANOGRAPH_EMBEDDINGS_MOCK` |
+| Provider | Default model | Credential |
+|---|---|---|
+| `openai-compatible` (default, OpenRouter endpoint) | `openai/text-embedding-3-large` | `OPENROUTER_API_KEY` |
+| `openai` | `text-embedding-3-large` | `OPENAI_API_KEY` |
+| `gemini` | `gemini-embedding-2` | `GEMINI_API_KEY` |
+| `mock` | deterministic test vectors | none |
 
-The vector stored in the schema is produced by the **load-time (engine)** client, so `Vector(N)` must match that model's output dimension — `Vector(3072)` for `gemini-embedding-2-preview`. If you point the query-time client at a model with a different dimension than your stored vectors, similarity search returns garbage or errors — keep both sides on the same dimension. Vectors are stored L2-normalized.
+Configure direct/offline use with `OMNIGRAPH_EMBED_PROVIDER`,
+`OMNIGRAPH_EMBED_BASE_URL`, and `OMNIGRAPH_EMBED_MODEL`. Deadline/retry controls
+are `OMNIGRAPH_EMBED_DEADLINE_MS`, `OMNIGRAPH_EMBED_TIMEOUT_MS`,
+`OMNIGRAPH_EMBED_RETRY_ATTEMPTS`, and `OMNIGRAPH_EMBED_RETRY_BACKOFF_MS`;
+`OMNIGRAPH_EMBEDDINGS_MOCK` forces the mock provider.
+
+For a served graph, declare a named provider under `providers.embedding` in
+`cluster.yaml` and bind it with `graphs.<id>.embedding_provider`. API keys must
+be `${ENV_VAR}` references and are resolved by the server at startup. Generated
+vectors are finite, nonzero, and L2-normalized.
+
+A full-text call can fail with HTTP `409` before any scan.
+`full_text_index_required` (a table version holds rows but no part of the
+index) clears with
+`omnigraph index build --target <target> --branch <branch>`.
+`full_text_index_rebuild_required` (an index without a certified analyzer,
+such as one built before Lance 11) clears with `index rebuild --kind full-text`
+on each live branch that needs search; see
+[`commands.md`](commands.md#index-rebuild--explicit-analyzer-upgrade). Retrying
+clears neither, and historical snapshots of the old version stay refused.
+Ordinary reads and vector search depend on neither.

@@ -1,7 +1,8 @@
 # plugins
 
-ModernRelay's agent-harness plugins, organized **by harness**. The Claude Code
-folder (`claude/`) is also a Claude Code **plugin marketplace** (`modernrelay`).
+ModernRelay's agent-harness plugins, organized **by harness**. The repository
+root defines the Claude Code marketplace (`modernrelay`). The Omnigraph plugin
+lives in [`claude/`](./claude).
 
 ## Add the marketplace (Claude Code)
 
@@ -35,4 +36,5 @@ plugins/
 
 - One harness per top-level folder; the marketplace's `source` points at it (`./claude`).
 - Each plugin is self-contained — skills/hooks live under its own dir — so a marketplace install (which cache-copies the dir) works with no outward path references.
-- Vendored content (e.g. the `omnigraph` skill under `claude/`, sourced from `ModernRelay/omnigraph`'s `skills/omnigraph`) is a **real copy** kept in sync via the plugin's own `scripts/` — never a symlink out of the plugin root.
+- Keep vendored content inside each plugin. Refresh the Omnigraph skill with the
+  [CLI exporter](./claude/README.md#maintaining-the-vendored-skill).
