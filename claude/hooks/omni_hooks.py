@@ -7,15 +7,10 @@ Dispatched by the bash wrappers:
 
 Design:
 - Fail-open: any error => no output, exit 0. Never break a session.
-- No YAML parsing, no subprocess, no network. SessionStart LOADS the operator
-  config (and any project cluster.yaml) and passes it verbatim, so Claude reads the
-  real servers/aliases/defaults itself — robust to any config-format change.
-  prompt-nudge just checks that omnigraph is configured and emits a short
-  capture/retrieve nudge.
-- Silent when omnigraph isn't configured here (no ~/.omnigraph/config.yaml and no
-  project cluster.yaml) — a nudge in an unrelated repo is the fastest path to uninstall.
-- Targets the RFC-011 addressing model (the omnigraph release line): `--server <n>
-  --graph <id>`, `alias <name>`, `--store file://…`.
+- No YAML parsing, CLI calls or network. SessionStart includes bounded excerpts
+  of the operator config and project deployment source. The CLI resolves targets.
+- The prompt nudge checks only for file presence. Both hooks stay silent when
+  neither file exists.
 """
 
 import json
@@ -66,13 +61,15 @@ def _has_graph_context():
             or os.path.exists(os.path.join(_project_dir(), "cluster.yaml")))
 
 
+def _capture_enabled():
+    return os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE", "true").lower() != "false"
+
+
 _SECRET_KEY = re.compile(r"(?i)\b(token|secret|password|bearer|credential|api[_-]?key)\b\s*:")
 
 
 def _redact(text):
-    """Redact values of any secret-bearing key before injecting a file into context.
-    The operator config holds none today (tokens live in ~/.omnigraph/credentials);
-    this guards against a hand-added stray secret."""
+    """Mask common single-line secret keys. Keep secrets out of config files."""
     out = []
     for line in (text or "").splitlines():
         out.append(re.sub(r"(:\s*).+$", r"\1<redacted>", line) if _SECRET_KEY.search(line) else line)
@@ -110,22 +107,23 @@ def session_start():
         return  # silent — omnigraph not configured here
 
     lines = [
-        "Omnigraph is configured — you have graph(s) available via the `omnigraph` CLI.",
-        "Load the `omnigraph:omnigraph` skill before working with a graph — it has the how "
-        "(commands, addressing, schema/query patterns, data writes, gotchas).",
+        "Omnigraph configuration found. Load the `omnigraph:omnigraph` skill before working "
+        "with a graph. Confirm the intended target and graph before accessing data.",
+        "Avoid remote `load --check` unless every server handling the request supports it. "
+        "Omnigraph 0.17.1 can ignore the check and write the batch even on HTTP contract 0.14.",
     ]
     if op:
-        lines.append("Your operator config below lists the graphs/servers, aliases, and defaults "
-                     "available to you:\n`%s`:\n%s" % (op_path, _fenced(_cap(_redact(op)))))
+        lines.append("Check targets, profiles and defaults in the operator file "
+                     "`%s`.\n%s" % (op_path, _fenced(_cap(_redact(op)))))
     if cl is not None:
-        lines.append("This project is an omnigraph cluster (graphs under `graphs/<id>.omni`):\n"
-                     "`%s`:\n%s" % (cl_path, _fenced(_cap(_redact(cl)))))
+        lines.append("The project file `%s` is deployment source. It does not select a target "
+                     "or establish a graph's storage path.\n%s" % (cl_path, _fenced(_cap(_redact(cl)))))
     lines += [
-        "For any question, first consider whether the answer might live in one of these graphs — "
-        "if so, query the graph rather than guessing (empty result = say so, don't invent).",
-        "Capture facts the user states into the relevant graph (on a review branch, never main).",
-        "Read a graph's live schema before querying it — it drifts, so don't query from memory.",
+        "When the answer might be in a graph, read its live schema and query it first. "
+        "Report empty results explicitly.",
     ]
+    if _capture_enabled():
+        lines.append("Capture authorized user-stated facts on a review branch, never main.")
     _emit("SessionStart", "\n".join(lines))
 
 
@@ -133,15 +131,13 @@ def prompt_nudge():
     if not _has_graph_context():
         return  # silent
 
-    capture_on = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE", "true").lower() != "false"
     domains = os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE_DOMAINS", "") or DEFAULT_DOMAINS
 
-    retrieve = (" If answering this might draw on facts a configured graph holds, query the graph "
-                "first rather than guessing — empty result = say so, don't invent.")
-    capture = ((" If it states new %s worth keeping, capture them into the relevant graph "
-                "(review branch, not main)." % domains) if capture_on else "")
+    retrieve = " If a graph may hold the answer, confirm the target and query it first."
+    capture = ((" When authorized, capture new facts about %s on a review branch, never main."
+                % domains) if _capture_enabled() else "")
     _emit("UserPromptSubmit",
-          "[omnigraph] Graph(s) configured.%s%s (The `omnigraph:omnigraph` skill has the how.)"
+          "[Omnigraph] Configuration found.%s%s See the `omnigraph:omnigraph` skill."
           % (retrieve, capture))
 
 

@@ -1,224 +1,271 @@
-# HTTP Server & Cedar Policy
+# HTTP Server and Cedar Policy
 
-## Contents
-- Starting the server (boot sources)
-- HTTP routes
-- Auth
-- Setup operations bypass the server
-- Cedar policy
-- Multi-graph mode
-- Server + policy together
-- Cluster-booted servers
+Use this reference for a cluster-served graph. The server is cluster-only; CLI
+commands can instead open local graph storage directly when their help permits it.
 
-How to run `omnigraph-server` and gate operations with Cedar policies.
-
-## Starting the Server
-
-The server is the canonical runtime entry point — all CLI queries, mutations, and admin ops go through it. **Boot is cluster-only** (RFC-011): the server boots from a cluster and serves N graphs (N ≥ 1) under nested routes. There is **no** single-graph / bare-URI / `omnigraph.yaml` boot.
+## Start a server
 
 ```bash
-omnigraph-server --cluster ./company-brain --bind 127.0.0.1:8080   # a config directory …
-omnigraph-server --cluster s3://bucket/prefix --bind 0.0.0.0:8080  # … or a storage-root URI (config-free)
+export OMNIGRAPH_SERVER_BEARER_TOKENS_JSON='{"act-alice":"replace-with-a-secret"}'
+omnigraph-server --cluster file:///absolute/company-data --bind 127.0.0.1:8080
+omnigraph-server --cluster s3://bucket/prefix --bind 0.0.0.0:8080
 ```
 
-`--cluster` boots from the cluster's applied revision (see *Cluster-Booted Servers* below). Run it in a separate terminal or background process.
+A scheme-qualified `--cluster` (`file://`, `s3://`, `az://`) is the storage
+root `cluster apply` wrote. A bare path boots as a config directory, using its
+`cluster.yaml` `storage:` root, or the directory itself when none is declared.
 
-## HTTP Routes
+The server loads the cluster's applied revision and serves each graph under
+`/graphs/{graph_id}`. `cluster apply --target <server>` activates schema,
+stored-query, policy, provider and Blob-rule changes, new graphs and graph
+removals without a restart; a direct `cluster apply` needs the server stopped.
+There is no single-graph server mode. On local and S3 roots a clean shutdown
+releases the server's cluster lock, and on S3 a restarted server takes over a
+crashed predecessor's lock through its lease. A local server that exited
+uncertainly, any Azure server, and every direct CLI writer on the cluster
+root (`load`, maintenance, a `cluster apply` that fails or does not
+converge, and any `cluster apply` on Azure; a standalone graph takes no
+cluster lock) keep the lock: once that
+owner's writes have settled,
+clear it with `cluster force-unlock <LOCK_ID>` before the next start (see
+[cluster mode](cluster.md)).
 
-All per-graph routes are nested under `/graphs/{id}/...` (`{id}` = a graph id from the applied cluster); bare flat paths (`/query`, `/snapshot`, …) return **404**. `/healthz` and `/graphs` stay flat.
+`--base <URI>` beside a URI `--cluster` starts the server on an empty root as
+a graph shallow clone of the cluster at the base: it serves the base's graphs,
+policies and stored queries, writes only under `--cluster`, and never writes
+the base. Keep the base at rest (no server on it, no `cluster apply` to it)
+while a clone exists, run no other process on the clone root, and pass the same
+`--base` on every restart; a root that was served this way is refused without
+it. Such a server refuses `cluster plan` and `cluster apply` through it, and
+`--base` excludes `--bootstrap-handoff`, `--data-token-trust` and
+`--oidc-identity-trust`. It has no test on S3 yet.
 
-| Route | Purpose |
-|-------|---------|
-| `GET /healthz` | liveness probe (flat) |
-| `GET /graphs` | enumerate served graphs (flat; `graph_list`-gated) |
-| `GET /graphs/{id}/snapshot?branch=` | table state + row counts |
-| `POST /graphs/{id}/query` | read query (canonical; `/read` = deprecated alias) |
-| `POST /graphs/{id}/mutate` | mutation (`/change` = deprecated alias) |
-| `POST /graphs/{id}/load` | bulk JSONL load, 32 MB; branch creation opt-in via `from` (`/ingest` = deprecated alias) |
-| `POST /graphs/{id}/export` | NDJSON stream of a branch |
-| `GET /graphs/{id}/queries` · `POST /graphs/{id}/queries/{name}` | stored-query catalog (`read`) + invocation (`invoke_query`, +`change` for a stored mutation; deny == 404) |
-| `GET /graphs/{id}/schema` · `POST /graphs/{id}/schema/apply` | read `.pg` · migrate (`schema_apply`) |
-| `GET/POST /graphs/{id}/branches` · `DELETE …/branches/{b}` · `POST …/branches/merge` | branch ops |
-| `GET /graphs/{id}/commits?branch=` · `…/commits/{commit_id}` | history |
+Shutdown is bounded by `--shutdown-grace-seconds` (else
+`OMNIGRAPH_SHUTDOWN_GRACE_SECONDS`, default 25; `0` cuts off immediately). At
+SIGTERM readiness turns off and in-flight requests drain; a clean drain exits
+0 and reaching the deadline exits 2. Give the orchestrator a longer
+termination grace. Check rollout readiness with `GET /readyz`, not `/healthz`.
 
-Read routes take `?branch=main` or `?snapshot=<id>`. Writes publish directly and commit atomically via `__manifest`; use the commits route for write/audit history.
+## Route families
 
-## Auth
+| Route family | Purpose |
+|---|---|
+| `GET /healthz`, `/openapi.json` | Process metadata |
+| `GET /readyz` | Replica readiness, applied revision and served/ready/loading/blocked counts |
+| `GET /graphs` | List graphs with their availability (`graph_list`) |
+| `POST /cluster/plan`, `POST /cluster/deployments`, `GET /cluster/deployments[/{id}]` | Plan, submit and inspect a `cluster apply --target` deployment (`config_manage`) |
+| `/graphs/{graph_id}/query`, `/mutate` | Inline GQ reads and writes |
+| `/graphs/{graph_id}/mutate/if-graph-commit` | Conditional inline mutation (header `Omnigraph-If-Graph-Commit`) |
+| `/graphs/{graph_id}/queries` | List/invoke stored queries; `/queries/{query_name}/if-graph-commit` for conditional writes |
+| `/graphs/{graph_id}/load`, `/load/ndjson` | Bounded atomic loads |
+| `/graphs/{graph_id}/blob` | GET/HEAD one Blob cell; PUT/DELETE replace or clear it (`change`) |
+| `/graphs/{graph_id}/branches` | Create, list (`?detailed=true` adds head, start and times), delete and merge (`dry_run: true` previews); `GET /branches/diff` and `/branches/merge-base` review a branch |
+| `/graphs/{graph_id}/snapshot`, `/commits` | Snapshot and paged history; `GET /commits?listing=unpublished\|unattached`, `POST /commits/{commit_id}/publish`, `DELETE /commits/{commit_id}` |
+| `/graphs/{graph_id}/commits/{commit}/changes`, `GET /graphs/{graph_id}/diff` | One first-parent commit diff; net change between two branches or commit ids |
+| `GET /graphs/{graph_id}/changes`, `POST /graphs/{graph_id}/changes/baseline` | Poll a feed or capture a baseline |
+| `GET /graphs/discovery` | Graph ids and names for any valid identity credential |
+| `/mcp` | MCP endpoint; see [MCP, OIDC sign-in and logs](#mcp-oidc-sign-in-and-logs) |
+| `/graphs/{graph_id}/schema` | Read the accepted schema |
+| `/graphs/{graph_id}/export` | Stream a branch snapshot |
+| `GET /graphs/{graph_id}/access` | The caller's actor and allowed actions (`?branch=`, `&target_branch=`); check before a write instead of learning from a 403 |
 
-Set bearer tokens on the server process. Three sources, in precedence: `OMNIGRAPH_SERVER_BEARER_TOKENS_AWS_SECRET` (AWS Secrets Manager) → `OMNIGRAPH_SERVER_BEARER_TOKENS_JSON`/`_FILE` (JSON `{actor_id: token}`) → `OMNIGRAPH_SERVER_BEARER_TOKEN` (single token, actor `default`):
+Every request to a graph, registry or deployment route must carry exactly one
+`Omnigraph-Http-Api: 0.14` header; a missing, repeated or other value is
+refused with `400 api_contract_mismatch` before graph access. Responses carry
+the same header. `/healthz`, `/readyz` and `/openapi.json` need none. Upgrade
+the CLI, server and HTTP clients together.
+
+There is no schema-apply route: change a served graph's schema with
+`cluster plan`/`cluster apply`.
+
+Canonical `/query` JSON includes the graph commit pinned with its rows when the
+read snapshot has an effective graph head; a fresh pre-commit graph can omit it. Exact
+write receipts and conditional semantics are summarized in
+[commit changes and feeds](changes.md). Blob delivery is in [Blob values](blobs.md).
+
+Canonical `/query` accepts `branch list` and the branch reads `branch diff`,
+`branch merge-base` and `branch merge … dry run`; `/mutate` accepts `branch
+create`, `branch delete`, `branch merge`, `commit publish` and `commit drop`
+with no request target, name or params, and `load csv` with the request
+`branch` as its target. Branch and commit statements return branch outcomes, not ordinary data-mutation receipts; see
+[branch statements](changes.md#branch-statements). `/schema` reports the graph's
+physical `system_columns`; GQ uses `@id`/`@src`/`@dst` on either storage vintage.
+
+`/readyz` is unauthenticated and contains no graph names. It identifies the
+applied revision this process booted from, reports `ready: false`/HTTP 503 while
+a graph is loading, when a nonempty inventory has no ready graph, and while
+draining, and includes `served_graph_count`, `ready_graph_count`,
+`loading_graph_count` and `blocked_graph_count`, plus, once its background probe has run,
+`index_counts` (declared indexes of `main` counted by state: current, missing, lagging, incompatible, unbuildable; counts only). `GET /graphs/{id}/index-status` names them, gated like a read. Authorized `GET /graphs`
+returns one `graphs` list with each graph's `state`, availability, `action`
+and, when blocked, `failure`; a request to a blocked graph answers
+`503 graph_unavailable`, not `404`, to an identity credential and to a caller
+holding any permission on the graph or `graph_list`. Healthy graphs keep serving unless startup
+uses `--require-all-graphs`; an applied empty cluster can be ready, while a
+nonempty cluster with every graph failed refuses startup. A readiness request
+never activates a revision.
+
+## Authentication and actor identity
+
+Bearer tokens map actors at the server boundary. Request headers and bodies
+cannot choose another actor. Configure token sources on the server process;
+clients configure `auth: {provider: token, source: {store: {}}}` on `production`
+using the [operator reference](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/cli/targets.md), then install it:
 
 ```bash
-OMNIGRAPH_SERVER_BEARER_TOKENS_JSON='{"act-reader":"s3cret"}' \
-  omnigraph-server --cluster ./company-brain --bind 0.0.0.0:8080
+printf '%s\n' "$TOKEN" | omnigraph credentials set --target production --stdin
+omnigraph query get_person --target production --graph knowledge
 ```
 
-On the client side (0.7.0), register the server once and store its token out of band:
+A server with no credential source (static tokens or signed-token trust) and no
+policy refuses to start unless explicitly
+given `--unauthenticated` (or `OMNIGRAPH_UNAUTHENTICATED=1`). Use that only on a
+trusted development network. A graph without a policy denies every action to
+every token, reads included, because tokens are not scoped to graphs; apply a
+policy to each graph. `OMNIGRAPH_ALLOW_READS_WITHOUT_POLICY=1` in the server's
+environment lets every static token `read` every graph without a policy, as
+before.
 
-```bash
-echo "s3cret" | omnigraph login remote          # → ~/.omnigraph/credentials (0600)
-omnigraph query get_signal --server remote --graph spike --params '{"slug":"sig-foo"}'
-```
+Managed signed data credentials are a separate token source, enabled with
+`--data-token-trust <file>`. The trust file binds keys to the exact deployment;
+tokens select an immutable principal actor. The server accepts only
+version-2 identity credentials, which carry no permissions; version-1
+restricted credentials are not accepted.
+That actor (`principal:<immutable-id>`) must itself be permitted by the applied
+Cedar policy, or every graph request is denied; an identity credential can
+still list graph ids through `GET /graphs/discovery`. Trust changes need a
+restart.
+Control-plane login does not grant data access. See
+[managed data credentials](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/cli/managed-data.md).
 
-`--server remote` resolves the URL from `~/.omnigraph/config.yaml`'s `servers:` and the token via `OMNIGRAPH_TOKEN_REMOTE` or the credentials file. A token is only ever sent to the server it is keyed to.
+## MCP, OIDC sign-in and logs
 
-### Running without auth requires an explicit opt-in
+`/mcp` is mounted whenever the server has a credential source (static tokens,
+`--data-token-trust` or `--oidc-identity-trust`). It lists a tool for every
+non-streaming graph operation, writes included, and each call runs its HTTP
+route under the caller's actor and that route's Cedar action: narrow an
+agent's policy to keep it read-only. The `query` tool takes GQ source or a
+stored read's `name`. No server flag narrows the tool list; policy alone
+decides. List every non-loopback `Host` with `--mcp-allowed-host`. `/mcp`
+needs no `Omnigraph-Http-Api` header. A successful MCP read over the fixed 96 KiB
+read budget is refused with `result_too_large`, naming it: narrow the read with
+filters, a lower `limit` or fewer properties. `--mcp-setup-url` returns a
+`setup` link with a successful, empty `graphs` list.
 
-You can no longer just "leave auth off." Since v0.6.0 the server **refuses to start** when it has neither bearer tokens nor a policy file, unless you explicitly opt in:
+`--oidc-identity-trust <file>` admits OIDC access tokens (for example an MCP
+client's OAuth sign-in) as `principal:<id>` actors and serves the
+protected-resource metadata. Tokens carry no permissions; applied Cedar
+decides. An unadmitted identity gets `403 not_admitted`, and an expired
+admission snapshot `503` with `Retry-After`; signing in again fixes neither.
+`GET /graphs/{graph_id}/access` also reports the token's OAuth `client_id`.
 
-```bash
-omnigraph-server --cluster . --unauthenticated
-# or: OMNIGRAPH_UNAUTHENTICATED=1 omnigraph-server --cluster .
-```
+Logs go to stdout (`OMNIGRAPH_LOG_FORMAT=json` for JSON, level from
+`RUST_LOG`). OTLP trace export is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is
+set; JSON logs carry `trace_id`/`span_id`. A publication with an unknown
+outcome is logged with its graph commit in a `publication` field. See
+[MCP](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/mcp.md) and
+[logs and traces](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/observability.md).
 
-This is a guardrail against accidentally shipping an open server. For pure local dev, pass `--unauthenticated` deliberately.
+## Cedar actions
 
-## Setup Operations Bypass the Server
+Graph-scoped actions are:
 
-`init` and **local** `load` write storage directly — they don't go through the server (a **remote** `load` is server-orchestrated, POSTing `/load`). Pass the repo URI:
+| Action | Covers |
+|---|---|
+| `read` | Queries, snapshots, branches, commits, Blob reads, and change polling |
+| `export` | Export and change-feed baseline capture |
+| `change` | Mutations, loads, `load csv` (and its `explain` source probe), and Blob put/clear |
+| `schema_apply` | Schema changes: `cluster apply --target` needs it on each existing graph whose schema changes |
+| `branch_create`, `branch_delete`, `branch_merge` | Corresponding branch operation |
+| `branch_claim` | Explicit claim of a branch's writer epoch by the direct CLI or embedded engine |
+| `commit_publish`, `commit_drop` | Publish or drop an unpublished commit; drop an unattached commit |
+| `maintain` | Optimize, index builds and the full-text rebuild; `change` admits none of them |
+| `reclaim` | Cleanup, which permanently removes unretained history |
+| `invoke_query` | Entry to a stored query |
+| `admin` | Reserved; no current public operation |
 
-```bash
-omnigraph init --schema schema.pg s3://my-bucket/repos/<name>
-omnigraph load --data seed.jsonl --mode overwrite s3://my-bucket/repos/<name>
-```
+`graph_list` is cluster-scoped and controls `GET /graphs`. `config_manage` is
+cluster-scoped too and authorizes `cluster apply --target`; put it in a rule
+of its own. A stored read needs
+`invoke_query` plus `read`; a stored mutation needs `invoke_query` plus
+`change`. A denied and unknown stored-query name both appear as `404` to a
+caller lacking `invoke_query`. A load with `from` also needs `branch_create`
+for the fork, and a merge with `delete_branch` needs `branch_delete` for the
+cleanup step (a denied deletion leaves the merge successful).
 
-Everything else — `query`, `mutate`, `snapshot`, `schema plan/apply`, `branch`, `commit` — goes through the running server.
+## Declare and test policy
 
-## Cedar Policy
-
-Omnigraph can gate sensitive actions with [Cedar](https://www.cedarpolicy.com/) policies.
-
-### Default-deny posture
-
-Policy is enforced engine-wide (every authoring path calls the same gate), and the default is **closed**, not open:
-
-| Server state | Bearer tokens | Policy file | Behavior |
-|---|---|---|---|
-| **Open** | no | no | Every request permitted — but the server refuses to start without `--unauthenticated` / `OMNIGRAPH_UNAUTHENTICATED=1`. |
-| **DefaultDeny** | yes | no | Every authenticated request for an action other than `read` is rejected (HTTP 403). "Tokens but forgot the policy file" no longer ships the illusion of protection. |
-| **PolicyEnabled** | yes | yes | Requests are evaluated against your Cedar rules. |
-
-So configuring a policy file is what *enables* writes — there is no "permit everything by default" mode once tokens are set.
-
-### Gated actions
-
-Per-graph actions (evaluated against the graph being addressed):
-
-| Action | Protects |
-|--------|----------|
-| `read` | query execution |
-| `export` | data export |
-| `change` | mutations |
-| `invoke_query` | stored-query invocation via `POST /graphs/{id}/queries/{name}` (graph-scoped, not branch-scoped). A stored **mutation** is double-gated — it also passes `change`. For a caller without the grant, a denial and an unknown query name both return the same **404** so the catalog can't be probed. |
-| `schema_apply` | schema migrations |
-| `branch_create` | branch creation |
-| `branch_delete` | branch deletion |
-| `branch_merge` | merges (especially into protected branches) |
-
-`admin` exists but is reserved (no call site yet — don't write rules for it). A server-scoped `graph_list` action gates `GET /graphs`; declare it in a `[cluster]`-scoped bundle.
-
-For any shared repo, gate at least `schema_apply` and `branch_merge`.
-
-### Where policy is declared
-
-Cedar bundles are declared in `cluster.yaml` and attach via `applies_to`: `[cluster]` is the server-level engine (gates `graph_list` / `GET /graphs`); `[<graph-id>]` is that graph's engine (gates `invoke_query`, `read`, `change`, `branch_*`, `schema_apply`). `cluster apply` publishes them and the `--cluster` server enforces the applied revision. The `policy.yaml` rule format (below) is the bundle content.
-
-### `policy.yaml` shape
-
-The policy model is **allow-only**: every rule is a `permit`. You grant capabilities to groups; anything ungranted is denied by default. There is **no `deny` / `effect` key** — to forbid something, simply don't grant it.
+Bind one bundle to graph ids and another, if needed, to the cluster scope:
 
 ```yaml
-version: 1                          # required; must be 1
+# cluster.yaml
+policies:
+  graph-access:
+    file: graph.policy.yaml
+    applies_to: [knowledge]
+  server-access:
+    file: server.policy.yaml
+    applies_to: [cluster]
+```
 
+Policies are allow-only; omit a grant to deny it:
+
+```yaml
+version: 1
 groups:
-  admins: [act-alice, act-bob]
-  team:   [act-carol, act-dan]
-
-protected_branches:
-  - main
-
+  readers: [act-alice, act-bob]
 rules:
-  - id: admins-can-apply-schema     # rules use `id`, not `name`
-    allow:                          # required `allow:` block
-      actors: { group: admins }     # references a group by name
-      actions: [schema_apply]
-      target_branch_scope: protected
-
-  - id: team-can-merge-to-protected
+  - id: readers-can-read
     allow:
-      actors: { group: team }
-      actions: [branch_merge]
-      target_branch_scope: protected
-
-  - id: team-can-read-write-unprotected
+      actors: { group: readers }
+      actions: [read]
+      branch_scope: any
+  - id: readers-can-invoke
     allow:
-      actors: { group: team }
-      actions: [read, change]
-      branch_scope: unprotected
+      actors: { group: readers }
+      actions: [invoke_query]
 ```
 
-To "block unreviewed schema applies," you don't write a deny rule — you just don't grant `schema_apply` to that group. Default-deny does the rest.
-
-Scope rules (a rule's `allow` block may use **at most one**):
-
-- `branch_scope: any | protected | unprotected` — for `read`, `export`, `change` (matches the source branch).
-- `target_branch_scope: any | protected | unprotected` — for `schema_apply`, `branch_create`, `branch_delete`, `branch_merge` (matches the destination branch).
-
-### Validate, test, explain
+`branch_scope` is valid only with `read`, `export`, `change`, and `maintain`;
+`target_branch_scope` only with `branch_create`, `branch_delete`,
+`branch_merge`, `branch_claim`, `schema_apply`, `commit_publish`, and `commit_drop`. Any other pairing, or both scopes on one
+rule, is refused. Values are `any`, `protected`, or `unprotected`, where
+protected branches are the bundle's top-level `protected_branches: [main, …]`
+list. `invoke_query`, `reclaim`, `graph_list` and `config_manage` take no branch scope.
 
 ```bash
-# Compile Cedar + check the cluster's applied policies
-omnigraph policy validate --cluster .
-
-# Run declarative test cases
-omnigraph policy test --cluster . --tests policy.tests.yaml
-
-# Debug a single decision
-omnigraph policy explain \
-  --actor act-alice \
-  --action schema_apply \
-  --target-branch main \
-  --cluster .
+omnigraph policy validate --target ./company-data --graph knowledge
+omnigraph policy test --target ./company-data --graph knowledge --tests policy.tests.yaml
+omnigraph policy explain --target ./company-data --graph knowledge \
+  --actor act-alice --action read --branch main
 ```
 
-### Test cases (`policy.tests.yaml`)
+The `policy` commands evaluate the cluster's **applied** bundles, not draft
+files: run `cluster validate` on the draft, then `cluster apply`. A live apply
+can update existing bundles and their bindings; the server drains affected
+requests before activating the new permissions. Current applied permissions
+authorize the deployment, so a newly granted administrator cannot authorize
+that grant.
+Each action is answered by the bundle the server asks for it: a graph action
+by the bundle bound to `--graph <id>`, `graph_list` and `config_manage` by the
+bundle bound to `cluster`. `validate` checks both, each as its own kind, and
+`test` runs each case against its action's bundle. There is no fallback
+between the two: an action whose scope has no applied bundle is refused.
 
-```yaml
-version: 1                          # required; must be 1
-cases:
-  - id: alice-can-apply-schema      # cases use `id`, not `name`
-    actor: act-alice
-    action: schema_apply
-    target_branch: main             # schema_apply is target-branch scoped
-    expect: allow                   # `allow` / `deny` (not `permit`)
+## Direct access is a separate trust boundary
 
-  - id: random-user-cannot-merge-to-main
-    actor: act-random
-    action: branch_merge
-    target_branch: main
-    expect: deny
-```
+Served requests always use the server's policy engine. Embedded engine hosts
+can also install a policy engine, and every mutating engine entry point then
+enforces it.
 
-Run `policy test` after every policy edit. Tests are cheap.
+A direct CLI write or maintenance command on a cluster graph (a root
+target with `--graph`, or the graph's own store) installs the policy the
+cluster applied to that graph, the one `omnigraph access` reports. It refuses
+an actor the policy does not admit, or no `--as`, with `forbidden` before any
+effect, as the server would. A standalone graph has no policy. The direct actor
+is self-declared, so this is not authentication: protect raw graph storage with
+object store IAM/ACLs. Served writes reject client-supplied actor identity
+because only the token may select it.
 
-## Multi-graph serving
-
-A `--cluster` server serves every graph in the applied cluster, each under `/graphs/{id}/...`. `GET /graphs` enumerates them (sorted by id), gated by the cluster-level `graph_list` action — even under `--unauthenticated`, topology stays closed until a `[cluster]` policy grants it. `omnigraph graphs list` mirrors it (remote servers only).
-
-Policy attaches at two levels via `cluster.yaml` `applies_to`:
-- `[<graph-id>]` — per-graph rules (`read`, `change`, `branch_*`, `schema_apply`, `invoke_query`).
-- `[cluster]` — server-level rules (`graph_list`).
-
-There is no runtime add/remove of graphs — edit `cluster.yaml`, `cluster apply`, restart.
-
-## Server + Policy Together
-
-When the server is running with a policy file:
-1. Every request resolves the actor from the bearer token (the client cannot set actor identity) and checks it against Cedar rules.
-2. Unauthorized requests return `403 Forbidden`.
-3. The CLI doesn't bypass policy when it connects over HTTP — it's enforced at the server. Enforcement is also engine-wide, so CLI direct-engine writes and embedded SDK consumers hit the same gate.
-
-Setup ops (`init`, `load`) write storage directly. With a policy configured they still flow through the engine-layer enforce gate for the actor you pass via `--as` (or `operator.actor` in `~/.omnigraph/config.yaml`); gate the raw storage layer too (S3 bucket ACLs, object locks) if the bucket is shared.
-
-## Cluster-Booted Servers
-
-`omnigraph-server --cluster <dir|s3://>` is the only boot source (covered above). It serves the cluster's **applied revision**: `cluster apply` changes take effect on the next restart (no hot reload), and boot is fail-fast with named remedies for missing/pending/tampered state. Bearer tokens and bind stay process-level (env/flags). See `references/cluster.md`.
+Canonical contracts: [server operations](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/server.md)
+and [authorization](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/policy.md).
