@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "skill": "omnigraph",
+  "skill_version": "0.18.2",
+  "cli_version": "0.18.2",
+  "http_contract": "0.15",
+  "files": {
+    "SKILL.md": "3151ab3a299a727e1feb6f3b6f32238693c446766dd9bb84721dc45d40ce39f1",
+    "references/aliases.md": "18b89f26e7c9c0068442d647c2643954b65c456e949296f58e5ee7dea36c56bf",
+    "references/blobs.md": "a7e305f7d12d15b61b1dba76610f4b749c6dd8fdbfd53292ab33eca77182bd10",
+    "references/changes.md": "0682ef38e4bd95cbf723f03ebe5cc29351d1bd957257a9b1b439e05045cf2cf1",
+    "references/cluster.md": "a6be9cac651b5f5ad42e9ab627217eb3556720b66482405a03c8ed3098b4712b",
+    "references/commands.md": "a4d21645a0acaff6c31b74ffbd33fd8869aad66f257e7345f56ec5d45ed27b35",
+    "references/data.md": "206844794371c8b503529a8fe22ba838a4407f28e42e0bf80a1a020b028a8fd1",
+    "references/gotchas.md": "a2b51448657dd2ea99606a0ff22a8893e8fd718117d6ded9ceead6690f4af576",
+    "references/migrations.md": "19d9c9a356fbe91fe718ab2bde2744b74901002bb87a60bf34d5ba2c7d6643fb",
+    "references/onboarding.md": "c92c5986e76d61507299ffa2a4680f88af86b9ee410e35167c86c962b303420b",
+    "references/one-machine.md": "81bcbccf6a274e16eb7a2724f5c61c04ddfe067be9ca1b0325d474683a739de0",
+    "references/queries.md": "fed7e21fc614dfc12bf141f1291f520ae319c232a3561b09e73df6e91f5d3e9c",
+    "references/remote-ops.md": "0af0f203174985ceb69f05bad1d64de0e11c2b0968d9b4b48b791b957ad56a4f",
+    "references/schema-design.md": "3ce32921312112e668a88aaf4854db7b2b2ea91d977edeaf033b7e12bc0016ed",
+    "references/schema.md": "7b92488df164c44b7bf3328c772c1621afbb08c068547392b93bf0081a92c001",
+    "references/search.md": "29cc18244ffc3a5e1c556a8ca00fbb9f1cc46eb3446f6a1903965415acbd3682",
+    "references/server-policy.md": "0dec684f0d6c276fdad81b280eac4c44596d39b89953e5ea1bf267c504ebbb0a",
+    "references/stored-queries.md": "094c77fa06e631bb0231a6495337f81ede67ed766d4313a91ab44dc5bbb6922d",
+    "references/targets.md": "7dd423074f3ec637d8b6b9b5da226df1226edb223b0ce06df1914fafce410ed8"
+  }
+}
