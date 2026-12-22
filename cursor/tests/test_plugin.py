@@ -22,7 +22,10 @@ class OmnigraphCursorPlugin(unittest.TestCase):
     def test_manifest_identity_and_logo(self):
         self.assertEqual(self.manifest["name"], "omnigraph")
         self.assertEqual(self.manifest["displayName"], "Omnigraph")
-        self.assertTrue(self.manifest["description"])
+        self.assertEqual(
+            self.manifest["description"],
+            "Query, mutate, branch, and inspect versioned Omnigraph property graphs in your cluster. Read schemas, snapshots, stored queries, and history, then write through the cluster MCP endpoint under your signed-in account.",
+        )
         logo = PLUGIN / self.manifest["logo"]
         self.assertTrue(logo.is_file())
         self.assertEqual(logo.suffix, ".svg")

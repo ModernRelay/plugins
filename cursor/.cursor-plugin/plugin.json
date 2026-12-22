@@ -2,7 +2,7 @@
   "name": "omnigraph",
   "displayName": "Omnigraph",
   "version": "0.1.0",
-  "description": "Query, mutate, branch, and inspect versioned Omnigraph property graphs in your cluster. Read schemas, snapshots, stored queries, and history, then write through the cluster MCP endpoint under your signed-in account and policy.",
+  "description": "Query, mutate, branch, and inspect versioned Omnigraph property graphs in your cluster. Read schemas, snapshots, stored queries, and history, then write through the cluster MCP endpoint under your signed-in account.",
   "author": {
     "name": "ModernRelay",
     "url": "https://github.com/ModernRelay"
