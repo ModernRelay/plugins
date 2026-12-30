@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "omnigraph": {
+      "type": "http",
+      "url": "${OMNIGRAPH_MCP_URL}"
+    }
+  }
+}

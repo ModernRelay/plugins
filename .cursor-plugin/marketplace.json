@@ -1,0 +1,20 @@
+{
+  "name": "omnigraph",
+  "owner": {
+    "name": "ModernRelay",
+    "url": "https://github.com/ModernRelay"
+  },
+  "metadata": {
+    "description": "Omnigraph plugins for Grok Bot and Cursor.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "omnigraph",
+      "source": "./cursor",
+      "description": "Query, mutate, branch, and inspect versioned Omnigraph property graphs through a cluster MCP URL.",
+      "category": "integrations",
+      "keywords": ["omnigraph", "graph", "mcp", "property-graph"]
+    }
+  ]
+}

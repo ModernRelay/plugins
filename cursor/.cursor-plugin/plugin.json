@@ -1,0 +1,35 @@
+{
+  "name": "omnigraph",
+  "displayName": "Omnigraph",
+  "version": "0.1.0",
+  "description": "Query, mutate, branch, and inspect versioned Omnigraph property graphs in your cluster. Read schemas, snapshots, stored queries, and history, then write through the cluster MCP endpoint under your signed-in account.",
+  "author": {
+    "name": "ModernRelay",
+    "url": "https://github.com/ModernRelay"
+  },
+  "homepage": "https://www.omnigraph.dev",
+  "repository": "https://github.com/ModernRelay/omnigraph",
+  "license": "MIT",
+  "keywords": [
+    "omnigraph",
+    "graph",
+    "mcp",
+    "property-graph",
+    "branches",
+    "memory"
+  ],
+  "logo": "assets/logo.svg",
+  "skills": "./skills",
+  "mcpServers": "./mcp.json",
+  "variables": {
+    "type": "object",
+    "properties": {
+      "OMNIGRAPH_MCP_URL": {
+        "type": "string",
+        "title": "Omnigraph MCP URL",
+        "description": "Cluster MCP URL from the Omnigraph console Connect tab, or your self-hosted /mcp endpoint. Use HTTPS, end with /mcp, and omit a trailing slash. Example: https://<id>-<incarnation>.graphs.platform.omnigraph.dev/mcp"
+      }
+    },
+    "required": ["OMNIGRAPH_MCP_URL"]
+  }
+}
