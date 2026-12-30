@@ -9,8 +9,8 @@ Design:
 - Fail-open: any error => no output, exit 0. Never break a session.
 - No YAML parsing, CLI calls or network. SessionStart includes bounded excerpts
   of the operator config and project deployment source. The CLI resolves targets.
-- The prompt nudge checks only for file presence. Both hooks stay silent when
-  neither file exists.
+- Other tools also use the name cluster.yaml. The project file counts only when
+  it declares top-level `graphs:`. Both hooks stay silent when neither file applies.
 """
 
 import json
@@ -55,24 +55,60 @@ def _operator_config_path():
     return os.path.join(home, "config.yaml")
 
 
+_GRAPHS_KEY = re.compile(r"""^["']?graphs["']?[ \t]*:""", re.MULTILINE)
+
+
+def _project_cluster():
+    """(path, text) of the project's cluster.yaml. Text is None unless the file
+    declares top-level `graphs:`, so files from eksctl, Ray and others are ignored."""
+    path = os.path.join(_project_dir(), "cluster.yaml")
+    text = _read(path)
+    return path, text if text and _GRAPHS_KEY.search(text) else None
+
+
 def _has_graph_context():
-    """Cheap existence check (no parsing): operator config present, or a project cluster.yaml."""
-    return (os.path.exists(_operator_config_path())
-            or os.path.exists(os.path.join(_project_dir(), "cluster.yaml")))
+    """Operator config present, or an Omnigraph cluster.yaml in the project."""
+    return os.path.exists(_operator_config_path()) or _project_cluster()[1] is not None
 
 
 def _capture_enabled():
     return os.environ.get("CLAUDE_PLUGIN_OPTION_CAPTURE", "true").lower() != "false"
 
 
-_SECRET_KEY = re.compile(r"(?i)\b(token|secret|password|bearer|credential|api[_-]?key)\b\s*:")
+# A key that contains one of these words, with any prefix or suffix, quoted or not:
+# access_token, "token", aws_secret_access_key, credentials. A value such as
+# `provider: token` has no separator after it and stays readable.
+_SECRET_KEY = re.compile(
+    r"(?:token|secret|passw(?:or)?d|passphrase|credential|bearer|authorization"
+    r"|(?:api|access|account|private)[_-]?key)[\w-]{0,64}[\"']?[ \t]*[:=]",
+    re.IGNORECASE)
+_URL_USERINFO = re.compile(r"""://[^\s/?#"']+@""")
+_KEY_INDENT = re.compile(r" *(?:- +)*")
 
 
 def _redact(text):
-    """Mask common single-line secret keys. Keep secrets out of config files."""
+    """Mask secret-looking keys and URL credentials, line by line.
+
+    Masks from the key to the end of its line, then drops the lines nested under
+    it (block scalars, maps and lists). This is a safety net, not a YAML parser.
+    Keep secrets out of config files."""
     out = []
+    nested_under = None  # column of the masked key whose nested lines are dropped
     for line in (text or "").splitlines():
-        out.append(re.sub(r"(:\s*).+$", r"\1<redacted>", line) if _SECRET_KEY.search(line) else line)
+        body = line.lstrip(" ")
+        if nested_under is not None:
+            indent = len(line) - len(body)
+            if (not body.strip() or indent > nested_under
+                    or (indent == nested_under and re.match(r"-(?: |$)", body))):
+                continue
+            nested_under = None
+        line = _URL_USERINFO.sub("://<redacted>@", line)
+        key = _SECRET_KEY.search(line)
+        if key:
+            line = line[:key.end()] + " <redacted>"
+            if not body.startswith("#"):
+                nested_under = _KEY_INDENT.match(line).end()
+        out.append(line)
     return "\n".join(out)
 
 
@@ -98,11 +134,9 @@ def _emit(event_name, text):
 
 
 def session_start():
-    pd = _project_dir()
     op_path = _operator_config_path()
     op = _read(op_path)
-    cl_path = os.path.join(pd, "cluster.yaml")
-    cl = _read(cl_path)
+    cl_path, cl = _project_cluster()
     if not op and cl is None:
         return  # silent — omnigraph not configured here
 

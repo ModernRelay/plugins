@@ -35,7 +35,7 @@ contract 0.14, so that header alone cannot establish support.
 | `SessionStart` hook | Includes excerpts of the operator file and project deployment source in Claude's context. Reminds Claude to verify the target and read the live schema. |
 | `UserPromptSubmit` hook | Checks for configuration files and reminds Claude to query relevant graphs first and capture authorized facts on a review branch. |
 
-Both hooks stay silent when neither configuration file exists. Hook failures
+Both hooks stay silent when neither configuration file applies. Hook failures
 leave the session running. Reminders do not enforce permissions.
 
 ## Configuration
@@ -53,14 +53,22 @@ The hooks look for the following files.
   It may define targets, profiles and defaults. An operator file can activate
   the hooks in any project. The hooks also accept `OMNIGRAPH_CONFIG` as a test
   override. That override does not change the CLI's operator file.
-- The project's `cluster.yaml` is deployment source. Its location does not
+- The project's `cluster.yaml` counts only when it declares top-level `graphs:`.
+  Other tools use the same file name, and the hooks ignore their files.
+  An Omnigraph `cluster.yaml` is deployment source. Its location does not
   select a storage root, server or managed cluster. Confirm the intended
   `--target` and, when applicable, `--graph` before running commands.
   See [targets and credentials](skills/omnigraph/references/targets.md).
 
-Keep secrets out of both files. The session hook masks some common single-line
-secret keys and limits each excerpt to 49,152 characters. It does not parse
-YAML or follow credential references. Treat the excerpts as visible to Claude.
+Keep secrets out of both files. As a safety net, the session hook masks
+
+- keys that contain words such as `token`, `secret`, `password`, `credential`,
+  `api_key`, `access_key` or `private_key`, with the lines nested under them
+- credentials inside URLs, such as `postgres://user:password@host`
+
+It does not recognize a secret stored under another name, parse YAML or follow
+credential references. Each excerpt is limited to 49,152 characters. Treat the
+excerpts as visible to Claude.
 
 ## Maintaining the vendored skill
 
